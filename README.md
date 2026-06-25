@@ -12,7 +12,7 @@
 
 ## What This Is
 
-A portfolio-grade data science project built around Saudi football. Every number comes from real data scraped directly from the official SPL website — 15 seasons of match results, live player stats, and full squad rosters for all 18 current teams. The machine learning model predicts home win / draw / away win probabilities, powers a Monte Carlo season simulator, and drives a "Beat the Model" game where you go head-to-head against the classifier on real historical fixtures.
+project built around Saudi football. Every number comes from real data scraped directly from the official SPL website — 15 seasons of match results, live player stats, and full squad rosters for all 18 current teams. The machine learning model predicts home win / draw / away win probabilities, powers a Monte Carlo season simulator, and drives a "Beat the Model" game where you go head-to-head against the classifier on real historical fixtures.
 
 The app is fully bilingual — switch between English and Arabic at any point, with the entire layout (text, alignment, column order) mirroring right-to-left when Arabic is active.
 
