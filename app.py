@@ -4,730 +4,1229 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "src"))
 import streamlit as st
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import seaborn as sns
-from predict import build_pipeline, simulate_next_season, FEATURE_COLS
+import plotly.graph_objects as go
+import plotly.express as px
+from predict import (build_pipeline, simulate_season_multi, predict_match_proba,
+                      build_feature_row)
+from squad_analytics import (get_age_identity, get_squad_turnover, get_nationality_breakdown,
+                              get_age_trend_series, get_all_teams_age_snapshot, AGE_TRAITS)
 
-# ── Theme ──────────────────────────────────────────────
-st.set_page_config(page_title="Saudi Pro League · Data Hub", page_icon="🟢", layout="wide")
+st.set_page_config(page_title="Saudi Pro League · Data Hub", page_icon="⚽", layout="wide")
 
-GREEN = "#00B140"; GOLD = "#C9A84C"; DARK = "#0D0D0D"
-CARD = "#161616"; MUTED = "#777777"; WHITE = "#F0F0F0"
-RED = "#CC3333"; BLUE = "#2980b9"
+DARK="#080B14"; CARD="#10162A"; LINE="#1C2440"
+MUTED="#7C87A8"; WHITE="#EDEFF7"
+GREEN="#1FCB82"; GOLD="#FFC83D"; RED="#FF5A5F"; BLUE="#7C6CF0"; PURPLE="#A66CFF"
+SPECTRUM="linear-gradient(95deg,#1FCB82 0%,#FFC83D 30%,#FF8C42 55%,#FF5A5F 78%,#7C6CF0 100%)"
 
+# ════════════════════════════════════════════════════
+# i18n LAYER — team names + UI strings, English/Arabic
+# ════════════════════════════════════════════════════
+TEAM_AR = {
+    "Abha": "أبها", "Al Ahli": "الأهلي", "Al Ettifaq": "الاتفاق", "Al Fateh": "الفتح",
+    "Al Fayha": "الفيحاء", "Al Hazem": "الحزم", "Al Hilal": "الهلال", "Al Ittihad": "الاتحاد",
+    "Al Khaleej": "الخليج", "Al Kholood": "الخلود", "Al Najmah": "النجمة", "Al Nassr": "النصر",
+    "Al Okhdood": "الأخدود", "Al Qadsiah": "القادسية", "Al Raed": "الرائد", "Al Riyadh": "الرياض",
+    "Al Shabab": "الشباب", "Al Taawoun": "التعاون", "Al Tai": "الطائي", "Al Wehda": "الوحدة",
+    "Al-Ain": "العين", "Al-Ansar": "الأنصار", "Al-Baten": "الباطن", "Al-Faisaly": "الفيصلي",
+    "Al-Nahda": "النهضة", "Al-Orobah": "العروبة", "Al-Shoalah": "الشعلة", "Aladalah": "العدالة",
+    "Damac": "ضمك", "Hajer": "هجر", "Najran SC": "نجران", "Neom S.C.": "نيوم", "Ohod": "أحد",
+}
+
+COL_AR = {
+    "season":"الموسم","gameweek":"الجولة","home_team":"المستضيف","away_team":"الضيف",
+    "score":"النتيجة","city":"المدينة","venue":"الملعب","attendance":"الحضور",
+    "total_goals":"الأهداف","Season":"الموسم","Champion":"البطل","Points":"النقاط",
+    "Winning Margin (pts)":"فرق النقاط",
+}
+
+TRAITS = {
+    "attack":        ("⚡","High-Octane Attack","One of the league's most potent attacking sides",
+                            "هجوم صاروخي","واحد من أقوى الفرق هجومياً في الدوري"),
+    "def_fortress":  ("🛡️","Defensive Fortress","Concedes far fewer goals than the league average",
+                            "قلعة دفاعية","يستقبل أهدافاً أقل بكثير من متوسط الدوري"),
+    "leaky":         ("🕳️","Leaky Defense","Concedes goals at an above-average rate",
+                            "دفاع هش","يستقبل أهدافاً بمعدل أعلى من المتوسط"),
+    "home_fortress": ("🏠","Home Fortress","Significantly stronger at home than on the road",
+                            "قوة في الديار","أقوى بكثير على أرضه من خارجها"),
+    "road_warrior":  ("🛣️","Road Warriors","Performs better away than at home — unusual for the SPL",
+                            "محارب خارج الديار","يؤدي بشكل أفضل خارج أرضه — أمر غير معتاد في الدوري"),
+    "punching":      ("🌱","Punching Above Their Weight","Outperforming what their squad value would suggest",
+                            "يتفوق على إمكانياته","يقدم أداءً أفضل من قيمة تشكيلته"),
+    "galacticos":    ("👑","Galácticos","One of the biggest spenders in the league",
+                            "نجوم باهظة الثمن","واحد من أكثر الفرق إنفاقاً في الدوري"),
+    "one_man":       ("🎯","One-Man Show","Heavily reliant on a single star striker",
+                            "اعتماد على نجم واحد","يعتمد بشكل كبير على هداف واحد"),
+    "balanced":      ("⚖️","Well-Balanced Side","No extreme strengths or weaknesses this season",
+                            "فريق متوازن","لا توجد نقاط قوة أو ضعف متطرفة هذا الموسم"),
+}
+
+T = {
+ "en": {
+  "sidebar_league":"Saudi Pro League","sidebar_hub":"Data Hub","badge_ml":"ML","badge_seasons":"15 Seasons",
+  "m_matches":"Total Matches","m_goals":"Total Goals","m_teams":"Teams Analysed","m_acc":"Model Accuracy",
+  "m_acc_val":"50%  (+50% vs random)",
+  "facts":"🏆 Most titles: {t1} (6)<br>⚡ Longest win streak: {t1} (24 games)<br>🔥 Record score: {t2} 5–5 {t3} (2021/22)",
+  "star_gh":"⭐ Star on GitHub",
+  "hero_eyebrow":"⚽ Roshn Saudi League · Live Data Hub","hero_title":"Saudi Pro League Analyzer",
+  "hero_sub":"Machine learning · 15 seasons · 3,392 matches · real squad + AFC + player data · Predicted next champion: ",
+  "tab1":"🔮 Match Predictor","tab2":"🥊 Beat the Model","tab3":"🏆 Next Season Forecast",
+  "tab4":"⚔️ Head to Head","tab5":"👤 Team Profile","tab6":"📜 All-Time Records","tab7":"📈 Analytics","tab8":"🧬 Squad DNA",
+  "pick_fixture":"Pick a fixture","home_team":"🏠 Home Team","away_team":"✈️ Away Team","vs":"VS",
+  "predict_btn":"⚡ Predict Result","win":"Win","draw":"Draw",
+  "team_dna":"Team DNA Comparison","team_comp":"Team Comparison",
+  "pts_game":"Pts/Game","streak":"Streak","titles_lbl":"Titles","title_chance":"Title Chance",
+  "quick_h2h":"Quick Head-to-Head","draws":"Draws","total":"Total",
+  "gh_default":"see all the ML code behind this prediction",
+  "btm_question":"Can you out-predict the Random Forest?",
+  "btm_caption":"You'll see a real historical SPL fixture with the score hidden. Guess the result before the model reveals its own prediction — then we check who was actually right.",
+  "you":"You","rounds_played":"rounds played","model":"Model",
+  "gameweek":"Gameweek","score_hidden":"Score hidden — who do you think won?",
+  "final_score":"Final Score","actual_result":"Actual Result","your_guess":"Your Guess",
+  "model_predicted":"Model Predicted","confident":"confident",
+  "beat_model_msg":"🎉 You beat the model on this one!","model_got_it":"🤖 The model got this one — better luck next round.",
+  "both_correct":"🤝 You both called it correctly.","tough_one":"😅 Tough one — neither of you got it. Even the pros miss these.",
+  "next_matchup":"▶ Next Matchup","reset_score":"🔄 Reset Score",
+  "gh_btm":"see how the model makes these predictions",
+  "most_likely_champ":"Most likely champion · ","avg_pts_word":" avg predicted points · ","win_prob_word":"% win probability",
+  "based_on_30":"Based on 30 Monte Carlo simulations of a full 34-gameweek season",
+  "predicted_table":"Predicted Final Table (avg of 30 simulations)",
+  "legend_zones":"🥇 Champion &nbsp;|&nbsp; 🟢 Top 4 (AFC CL) &nbsp;|&nbsp; 🔵 Top 6 &nbsp;|&nbsp; 🔴 Relegation",
+  "title_word":"title","points_pred":"Points Prediction","title_race_prob":"Title Race Probability",
+  "live_walkthrough":"Live Simulation Walkthrough",
+  "walkthrough_caption":"Run one full 34-gameweek simulation and watch the title race develop gameweek by gameweek.",
+  "run_sim_btn":"▶ Run Single Simulation","simulating":"Simulating 34 gameweeks…",
+  "sim_champ_msg":"🏆 Simulated champion: **{team}** with **{pts} points**",
+  "gh_sim":"see the Monte Carlo simulation code",
+  "all_time_h2h":"All-Time Head to Head","team_a":"Team A","team_b":"Team B",
+  "no_h2h":"No historical matches found between these teams.","goals":"Goals","matches":"Matches",
+  "win_share":"Win share","goals_per_season":"Goals per season",
+  "next_meeting":"Next Meeting Prediction","match_history":"Match History",
+  "gh_h2h":"explore the full dataset and scraping code",
+  "select_team":"Select Team","team_dna_card":"Team DNA",
+  "wins":"Wins","losses":"Losses","goals_fa":"Goals F/A",
+  "best_streak":"Best streak","win_rate":"Win rate","next_title_chance":"Next title chance",
+  "pts_per_season":"— Points per Season","biggest_wins":"Biggest Wins","worst_defeats":"Worst Defeats",
+  "gh_profile":"explore how we built the team form model",
+  "all_time_records":"All-Time Records & Milestones","title_winners":"🏆 Title Winners",
+  "win_streaks":"⚡ Longest Win Streaks","consec_wins":"consecutive wins",
+  "most_goals_alltime":"🎯 Most Goals All-Time","goals_word":"goals",
+  "highest_scoring":"🔥 Highest-Scoring Matches","season_champs":"📅 Season-by-Season Champions",
+  "peak_attendance":"🏟️ Peak Attendance","gh_records":"all 15 seasons of data — scraped and cleaned",
+  "season_drilldown":"Season Drill-Down","season_word":"Season","champion_word":"Champion",
+  "avg_goals":"Avg Goals","home_win_pct":"Home Win%",
+  "gh_analytics":"explore all 15 seasons of data on GitHub",
+  "gh_box_title":"⭐ Like what you see? Check out the full project",
+  "gh_box_sub":"All the ML code, data scraping, and analysis behind this app — open source on GitHub",
+  "gh_view_btn":"View on GitHub →",
+ },
+ "ar": {
+  "sidebar_league":"الدوري السعودي للمحترفين","sidebar_hub":"مركز البيانات","badge_ml":"تعلم آلي","badge_seasons":"15 موسماً",
+  "m_matches":"إجمالي المباريات","m_goals":"إجمالي الأهداف","m_teams":"الفرق المحلَّلة","m_acc":"دقة النموذج",
+  "m_acc_val":"50٪ (+50% عن العشوائي)",
+  "facts":"🏆 أكثر الألقاب: {t1} (6)<br>⚡ أطول سلسلة انتصارات: {t1} (24 مباراة)<br>🔥 أعلى نتيجة: {t2} 5–5 {t3} (2021/22)",
+  "star_gh":"⭐ تابعنا على GitHub",
+  "hero_eyebrow":"⚽ دوري روشن السعودي · مركز بيانات مباشر","hero_title":"محلل الدوري السعودي للمحترفين",
+  "hero_sub":"تعلم آلي · 15 موسماً · 3,392 مباراة · بيانات حقيقية للفرق والدوري الآسيوي واللاعبين · البطل المتوقع للموسم القادم: ",
+  "tab1":"🔮 توقع المباريات","tab2":"🥊 تحدى النموذج","tab3":"🏆 توقعات الموسم القادم",
+  "tab4":"⚔️ المواجهات المباشرة","tab5":"👤 ملف الفريق","tab6":"📜 الأرقام القياسية","tab7":"📈 التحليلات","tab8":"🧬 الحمض النووي للتشكيلة",
+  "pick_fixture":"اختر المباراة","home_team":"🏠 الفريق المستضيف","away_team":"✈️ الفريق الضيف","vs":"ضد",
+  "predict_btn":"⚡ توقع النتيجة","win":"فوز","draw":"تعادل",
+  "team_dna":"مقارنة الأداء بين الفريقين","team_comp":"مقارنة الفريقين",
+  "pts_game":"نقاط/مباراة","streak":"السلسلة","titles_lbl":"الألقاب","title_chance":"فرصة اللقب",
+  "quick_h2h":"مواجهات مباشرة سريعة","draws":"تعادل","total":"الإجمالي",
+  "gh_default":"شاهد كل كود تعلم الآلة المستخدم في هذا التوقع",
+  "btm_question":"هل تستطيع التفوق على نموذج Random Forest؟",
+  "btm_caption":"ستشاهد مباراة حقيقية من تاريخ الدوري مع إخفاء النتيجة. خمّن النتيجة قبل أن يكشف النموذج عن توقعه — ثم نتحقق من كان الأقرب للصواب.",
+  "you":"أنت","rounds_played":"جولة لُعبت","model":"النموذج",
+  "gameweek":"الجولة","score_hidden":"النتيجة مخفية — من تتوقع أن يفوز؟",
+  "final_score":"النتيجة النهائية","actual_result":"النتيجة الفعلية","your_guess":"تخمينك",
+  "model_predicted":"توقع النموذج","confident":"ثقة",
+  "beat_model_msg":"🎉 تفوقت على النموذج في هذه الجولة!","model_got_it":"🤖 النموذج توقعها بشكل صحيح — حظ أفضل في الجولة القادمة.",
+  "both_correct":"🤝 كلاكما توقع النتيجة بشكل صحيح.","tough_one":"😅 مباراة صعبة — لم يتوقعها أي منكما. حتى المحترفون يخطئون في مثل هذه.",
+  "next_matchup":"▶ المباراة التالية","reset_score":"🔄 إعادة تصفير النقاط",
+  "gh_btm":"شاهد كيف يقوم النموذج بهذه التوقعات",
+  "most_likely_champ":"البطل الأكثر ترجيحاً · ","avg_pts_word":" نقطة متوقعة بالمعدل · ","win_prob_word":"٪ فرصة الفوز باللقب",
+  "based_on_30":"بناءً على 30 محاكاة مونتي كارلو لموسم كامل من 34 جولة",
+  "predicted_table":"الجدول النهائي المتوقع (بمعدل 30 محاكاة)",
+  "legend_zones":"🥇 البطل &nbsp;|&nbsp; 🟢 المراكز الأربعة الأولى (دوري آسيا) &nbsp;|&nbsp; 🔵 المراكز الستة الأولى &nbsp;|&nbsp; 🔴 الهبوط",
+  "title_word":"لقب","points_pred":"توقع النقاط","title_race_prob":"احتمالية حسم اللقب",
+  "live_walkthrough":"محاكاة مباشرة خطوة بخطوة",
+  "walkthrough_caption":"شغّل محاكاة كاملة لموسم من 34 جولة وشاهد سباق اللقب يتطور أسبوعاً بعد أسبوع.",
+  "run_sim_btn":"▶ تشغيل محاكاة واحدة","simulating":"جارٍ محاكاة 34 جولة…",
+  "sim_champ_msg":"🏆 البطل في المحاكاة: **{team}** بـ **{pts} نقطة**",
+  "gh_sim":"شاهد كود محاكاة مونتي كارلو",
+  "all_time_h2h":"المواجهات التاريخية","team_a":"الفريق أ","team_b":"الفريق ب",
+  "no_h2h":"لا توجد مباريات سابقة بين هذين الفريقين.","goals":"الأهداف","matches":"المباريات",
+  "win_share":"نسبة الفوز","goals_per_season":"الأهداف في كل موسم",
+  "next_meeting":"توقع المواجهة القادمة","match_history":"سجل المواجهات",
+  "gh_h2h":"استكشف البيانات الكاملة وكود الجمع",
+  "select_team":"اختر الفريق","team_dna_card":"هوية الفريق",
+  "wins":"الفوز","losses":"الخسارة","goals_fa":"له / عليه",
+  "best_streak":"أفضل سلسلة","win_rate":"نسبة الفوز","next_title_chance":"فرصة اللقب القادم",
+  "pts_per_season":"— النقاط في كل موسم","biggest_wins":"أكبر الانتصارات","worst_defeats":"أثقل الهزائم",
+  "gh_profile":"استكشف كيف بنينا نموذج أداء الفريق",
+  "all_time_records":"الأرقام القياسية والإنجازات","title_winners":"🏆 حاملو اللقب",
+  "win_streaks":"⚡ أطول سلاسل الانتصارات","consec_wins":"انتصارات متتالية",
+  "most_goals_alltime":"🎯 الأكثر تسجيلاً على الإطلاق","goals_word":"هدف",
+  "highest_scoring":"🔥 المباريات الأكثر أهدافاً","season_champs":"📅 أبطال كل موسم",
+  "peak_attendance":"🏟️ أعلى حضور جماهيري","gh_records":"كل بيانات 15 موسماً — مجمّعة ومنظّفة",
+  "season_drilldown":"تفاصيل الموسم","season_word":"الموسم","champion_word":"البطل",
+  "avg_goals":"متوسط الأهداف","home_win_pct":"نسبة الفوز بالديار",
+  "gh_analytics":"استكشف بيانات 15 موسماً على GitHub",
+  "gh_box_title":"⭐ أعجبك ما رأيت؟ تفقد المشروع كامل",
+  "gh_box_sub":"كل كود تعلم الآلة وجمع البيانات والتحليل خلف هذا التطبيق — مفتوح المصدر على GitHub",
+  "gh_view_btn":"عرض على GitHub ←",
+ },
+}
+
+GITHUB_URL = "https://github.com/AbdulmajeedSalmeen/saudi-pro-league-analyzer"
+
+# ── Base styling (language-independent) ──────────────────
 st.markdown(f"""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800;900&display=swap');
-html,body,[class*="css"]{{font-family:'Inter',sans-serif;background:{DARK};color:{WHITE};}}
+@import url('https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&family=Cairo:wght@500;700;900&display=swap');
+html,body,[class*="css"]{{font-family:'IBM Plex Sans',sans-serif;background:{DARK};color:{WHITE};}}
 .block-container{{padding:1.2rem 2rem 3rem;}}
-[data-testid="stSidebar"]{{background:#0a0a0a;border-right:1px solid #1e1e1e;}}
+[data-testid="stSidebar"]{{background:#060812;border-right:1px solid {LINE};}}
 [data-testid="stSidebar"] *{{color:{WHITE}!important;}}
-[data-testid="metric-container"]{{background:{CARD};border:1px solid #222;border-radius:10px;padding:12px 16px;}}
+[data-testid="metric-container"]{{background:{CARD};border:1px solid {LINE};border-radius:8px;padding:12px 16px;}}
 [data-testid="stMetricLabel"]{{color:{MUTED}!important;font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;}}
-[data-testid="stMetricValue"]{{color:{WHITE}!important;font-size:1.6rem;font-weight:800;}}
-[data-testid="stTabs"] [role="tab"]{{color:{MUTED};font-weight:600;font-size:.8rem;letter-spacing:.06em;text-transform:uppercase;padding:.5rem 1rem;}}
-[data-testid="stTabs"] [role="tab"][aria-selected="true"]{{color:{GREEN};border-bottom:2px solid {GREEN};}}
-div[data-testid="stSelectbox"] > div > div{{background:{CARD};border:1px solid #2a2a2a;color:{WHITE};}}
-.stButton > button{{background:{GREEN};color:#000;font-weight:700;border:none;border-radius:8px;padding:.6rem 1.4rem;font-size:.85rem;letter-spacing:.04em;text-transform:uppercase;}}
-.stButton > button:hover{{background:#00cc4a;}}
-/* Cards */
-.card{{background:{CARD};border:1px solid #222;border-radius:12px;padding:1.2rem 1.5rem;}}
-.section-label{{font-size:.68rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:{GREEN};margin-bottom:.6rem;}}
-/* Hero */
-.hero{{background:linear-gradient(120deg,#071a07 0%,#0D0D0D 70%);border:1px solid #1a2e1a;border-radius:16px;padding:2rem 2.5rem;margin-bottom:1.5rem;position:relative;overflow:hidden;}}
-.hero h1{{font-size:2.4rem;font-weight:900;color:{WHITE};margin:0 0 .3rem;letter-spacing:-.02em;}}
+[data-testid="stMetricValue"]{{color:{WHITE}!important;font-family:'IBM Plex Mono',monospace;font-size:1.5rem;font-weight:700;}}
+[data-testid="stTabs"] [role="tab"]{{position:relative;color:{MUTED};font-weight:600;font-size:.78rem;letter-spacing:.05em;text-transform:uppercase;padding:.5rem .9rem;}}
+[data-testid="stTabs"] [role="tab"][aria-selected="true"]{{color:{WHITE};}}
+[data-testid="stTabs"] [role="tab"][aria-selected="true"]::after{{content:"";position:absolute;left:6px;right:6px;bottom:-2px;height:3px;background:{SPECTRUM};}}
+.stButton>button{{background:{GREEN};color:#04140C;font-weight:700;border:none;border-radius:5px;padding:.55rem 1.3rem;font-size:.82rem;letter-spacing:.04em;text-transform:uppercase;}}
+.stButton>button:hover{{background:#28e093;}}
+.card{{background:{CARD};border:1px solid {LINE};border-radius:8px;padding:1.2rem 1.5rem;}}
+.section-label{{font-size:.68rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:{MUTED};margin-bottom:.6rem;border-inline-start:3px solid {GREEN};padding-inline-start:8px;}}
+.cut-corner{{position:relative;clip-path:polygon(0 0,calc(100% - 22px) 0,100% 22px,100% 100%,0 100%);overflow:hidden;}}
+.cut-corner::before{{content:"";position:absolute;top:0;left:0;right:0;height:4px;background:{SPECTRUM};}}
+.hero{{background:repeating-linear-gradient(115deg,#0A0F1E 0px,#0A0F1E 2px,{DARK} 2px,{DARK} 4px);border:1px solid {LINE};padding:2.2rem 2.6rem;margin-bottom:1.5rem;}}
+.hero h1{{font-family:'Anton',sans-serif;text-transform:uppercase;letter-spacing:.01em;font-size:2.5rem;font-weight:400;color:{WHITE};margin:.4rem 0 .4rem;}}
+.hero h1.ar-font{{font-family:'Cairo',sans-serif;text-transform:none;font-weight:900;}}
 .hero .sub{{color:{MUTED};font-size:.88rem;}}
-.hero::after{{content:"⚽";position:absolute;right:2rem;top:50%;transform:translateY(-50%);font-size:7rem;opacity:.05;}}
-/* Badges */
-.badge{{display:inline-block;background:{GREEN};color:#000;font-size:.65rem;font-weight:800;padding:2px 9px;border-radius:20px;text-transform:uppercase;letter-spacing:.08em;margin-right:5px;}}
-.badge-gold{{background:{GOLD};color:#000;}}
-/* Standings */
-.srow{{display:flex;align-items:center;padding:9px 14px;border-radius:8px;margin-bottom:3px;border:1px solid #1e1e1e;}}
-.srow:hover{{background:#1a1a1a;}}
-.spos{{width:26px;font-weight:700;color:{MUTED};font-size:.82rem;}}
+.hero .eyebrow{{font-size:.68rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:{GOLD};}}
+.badge{{display:inline-block;background:{GREEN};color:#04140C;font-size:.65rem;font-weight:800;padding:2px 9px;border-radius:3px;text-transform:uppercase;letter-spacing:.08em;margin-right:5px;}}
+.badge-gold{{background:{GOLD}!important;}}
+.srow{{display:flex;align-items:center;padding:9px 14px;border-radius:6px;margin-bottom:3px;border:1px solid {LINE};}}
+.srow:hover{{background:#161d35;}}
+.spos{{width:26px;font-family:'IBM Plex Mono',monospace;font-weight:700;color:{MUTED};font-size:.82rem;}}
 .spos.g{{color:{GOLD};}}
 .sname{{flex:1;font-weight:600;font-size:.88rem;}}
-.spts{{background:#0f2e0f;color:{GREEN};font-weight:700;font-size:.78rem;padding:2px 10px;border-radius:20px;}}
-/* Bracket */
-.bm{{background:{CARD};border:1px solid #252525;border-radius:8px;padding:10px 13px;margin:5px 0;font-size:.84rem;}}
-.bm .bw{{color:{GREEN};font-weight:700;}}
-.bm .bl{{color:{MUTED};}}
-.brlabel{{font-size:.64rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:{GREEN};margin:1rem 0 .4rem;text-align:center;}}
-/* Champion */
-.champ{{background:linear-gradient(135deg,#1a1200 0%,#261c00 100%);border:1px solid {GOLD};border-radius:14px;padding:1.8rem 2rem;text-align:center;margin-bottom:1rem;}}
-.champ .ctrophy{{font-size:3.2rem;}}
-.champ .cname{{font-size:2.1rem;font-weight:900;color:{GOLD};margin:.3rem 0;letter-spacing:-.02em;}}
+.spts{{font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:.78rem;padding:2px 10px;border-radius:4px;}}
+.champ{{background:{CARD};border:1px solid {LINE};padding:1.8rem 2rem;text-align:center;margin-bottom:1rem;}}
+.champ .cname{{font-family:'Anton',sans-serif;text-transform:uppercase;font-size:2.1rem;font-weight:400;color:{GOLD};margin:.4rem 0;}}
+.champ .cname.ar-font{{font-family:'Cairo',sans-serif;text-transform:none;font-weight:900;}}
 .champ .csub{{color:{MUTED};font-size:.85rem;}}
-/* H2H */
-.h2hbox{{background:{CARD};border:1px solid #222;border-radius:10px;padding:1rem;text-align:center;}}
-.h2hnum{{font-size:2.2rem;font-weight:800;}}
+.h2hbox{{background:{CARD};border:1px solid {LINE};border-radius:6px;padding:1rem;text-align:center;}}
+.h2hnum{{font-family:'IBM Plex Mono',monospace;font-size:2.1rem;font-weight:700;}}
 .h2hlbl{{font-size:.68rem;color:{MUTED};text-transform:uppercase;letter-spacing:.07em;}}
-/* Pred */
-.predbox{{background:{CARD};border:1px solid #222;border-radius:12px;padding:1.5rem;text-align:center;}}
-.predpct{{font-size:2.8rem;font-weight:900;}}
+.predbox{{background:{CARD};border:1px solid {LINE};border-radius:6px;padding:1.5rem;text-align:center;}}
+.predpct{{font-family:'IBM Plex Mono',monospace;font-size:2.6rem;font-weight:700;}}
 .predlbl{{font-size:.78rem;color:{MUTED};margin-top:.3rem;}}
-/* Record */
-.reccard{{background:{CARD};border:1px solid #252525;border-radius:10px;padding:1rem 1.2rem;margin-bottom:.6rem;}}
+.reccard{{background:{CARD};border:1px solid {LINE};border-radius:6px;padding:1rem 1.2rem;margin-bottom:.5rem;}}
 .reccard .rtitle{{font-size:.7rem;color:{MUTED};text-transform:uppercase;letter-spacing:.08em;margin-bottom:.3rem;}}
-.reccard .rval{{font-size:1.1rem;font-weight:700;}}
-/* Scroll */
-::-webkit-scrollbar{{width:3px;}} ::-webkit-scrollbar-thumb{{background:#2a2a2a;border-radius:4px;}}
+.reccard .rval{{font-family:'IBM Plex Mono',monospace;font-size:1.05rem;font-weight:700;}}
+.ghbox{{background:#0a0e1c;border:1px solid {LINE};border-inline-start:3px solid {GREEN};border-radius:6px;padding:1.5rem 2rem;margin:1rem 0;}}
+.ghbox h3{{color:{WHITE};font-size:1rem;margin:0 0 .5rem;}}
+.ghbox .ghsub{{color:{MUTED};font-size:.82rem;margin-bottom:.8rem;}}
+.ghbtn{{display:inline-block;background:{GREEN};color:#04140C;font-weight:700;font-size:.82rem;padding:7px 18px;border-radius:5px;text-decoration:none;letter-spacing:.03em;}}
+.ghbtn:hover{{background:#28e093;}}
+.identity-card{{background:{CARD};border:1px solid {LINE};border-radius:8px;padding:1.5rem 1.8rem;margin-bottom:1rem;}}
+.identity-headline{{font-family:'Anton',sans-serif;text-transform:uppercase;font-size:1.3rem;font-weight:400;margin:.3rem 0;}}
+.identity-headline.ar-font{{font-family:'Cairo',sans-serif;text-transform:none;font-weight:900;}}
+.identity-sub{{color:{MUTED};font-size:.85rem;margin-bottom:.8rem;}}
+.trait-chip{{display:inline-block;background:#161d35;border:1px solid {LINE};border-radius:4px;padding:5px 14px;margin:3px 4px 3px 0;font-size:.78rem;}}
+.score-pill{{display:inline-block;font-family:'IBM Plex Mono',monospace;padding:8px 20px;border-radius:5px;font-weight:700;font-size:1.1rem;margin:0 6px;}}
+.vs-card{{background:{CARD};border:1px solid {LINE};padding:1.8rem;text-align:center;}}
+.vs-card .matchup.ar-font{{font-family:'Cairo',sans-serif;text-transform:none;font-weight:700;}}
+::-webkit-scrollbar{{width:3px;}}::-webkit-scrollbar-thumb{{background:{LINE};border-radius:4px;}}
 </style>
 """, unsafe_allow_html=True)
 
+# Charts always render in English/Latin script — matplotlib's default fonts
+# don't support Arabic shaping reliably across platforms (especially once
+# deployed to Streamlit Cloud's Linux servers), so chart titles/axis labels
+# stay English in both modes to guarantee they always render correctly.
 
-# ── Load data ─────────────────────────────────────────
-@st.cache_resource(show_spinner="Loading 15 seasons of SPL data…")
+
+# ── Load pipeline ────────────────────────────────────────
+@st.cache_resource(show_spinner="Loading data and training model… / جارٍ تحميل البيانات وتدريب النموذج…")
 def get_pipeline():
-    return build_pipeline("data/spl_matches.csv")
+    return build_pipeline("data/spl_matches.csv", "data/team_features.csv",
+                          "data/squad_features_by_season.csv")
 
-pipeline = get_pipeline()
-model = pipeline["model"]
-le_home = pipeline["le_home"]
-le_away = pipeline["le_away"]
-latest_form = pipeline["latest_form"]
-teams = pipeline["current_teams"]
+pipeline      = get_pipeline()
+model         = pipeline["model"]
+le_home       = pipeline["le_home"]
+le_away       = pipeline["le_away"]
+latest_form   = pipeline["latest_form"]
+teams         = pipeline["current_teams"]
 latest_season = pipeline["latest_season"]
-results = pipeline["results"]
+results       = pipeline["results"]
+team_features = pipeline["team_features"]
+feature_cols  = pipeline["feature_cols"]
+features_df   = pipeline["features_df"]
+squad_latest  = pipeline.get("squad_latest")
 
 @st.cache_data
-def get_sim():
-    return simulate_next_season(model, latest_form, le_home, le_away, teams)
+def get_multi_sim():
+    return simulate_season_multi(model, le_home, le_away, latest_form, teams,
+                                  feature_cols, team_features=team_features,
+                                  squad_latest=squad_latest, n=30)
 
-sim_standings, sim_results_list = get_sim()
+avg_pts, title_pct = get_multi_sim()
+champion = avg_pts.index[0]
 
-# ── Precompute records ───────────────────────────────
+# ── Precompute records ────────────────────────────────────
 @st.cache_data
-def compute_records(results_df):
-    title_map = {}
-    for season in sorted(results_df["season"].unique()):
-        s = results_df[results_df["season"] == season]
-        pts = {}
-        for _, r in s.iterrows():
-            h, a = r["home_team"], r["away_team"]
-            pts.setdefault(h, 0); pts.setdefault(a, 0)
-            if r["result"] == "H": pts[h] += 3
-            elif r["result"] == "A": pts[a] += 3
-            else: pts[h] += 1; pts[a] += 1
-        title_map[season] = max(pts, key=pts.get)
-
+def compute_records(_results):
     from collections import Counter
-    titles = Counter(title_map.values())
-
-    def get_max_streak(team, kind="W"):
-        tm = results_df[(results_df["home_team"] == team) | (results_df["away_team"] == team)].sort_values(["season", "gameweek"])
-        best, cur = 0, 0
-        for _, r in tm.iterrows():
-            is_home = r["home_team"] == team
-            if kind == "W":
-                hit = (is_home and r["result"] == "H") or (not is_home and r["result"] == "A")
-            elif kind == "U":
-                hit = not ((is_home and r["result"] == "A") or (not is_home and r["result"] == "H"))
-            else:
-                hit = False
-            if hit: cur += 1; best = max(best, cur)
-            else: cur = 0
+    title_map = {}
+    for season in sorted(_results["season"].unique()):
+        s = _results[_results["season"]==season]
+        pts={}
+        for _,r in s.iterrows():
+            h,a=r["home_team"],r["away_team"]
+            pts.setdefault(h,0);pts.setdefault(a,0)
+            if r["result"]=="H":pts[h]+=3
+            elif r["result"]=="A":pts[a]+=3
+            else:pts[h]+=1;pts[a]+=1
+        title_map[season]=max(pts,key=pts.get)
+    titles=Counter(title_map.values())
+    def streak(team):
+        tm=_results[(_results["home_team"]==team)|(_results["away_team"]==team)].sort_values(["season","gameweek"])
+        best=cur=0
+        for _,r in tm.iterrows():
+            ih=r["home_team"]==team
+            win=(ih and r["result"]=="H") or (not ih and r["result"]=="A")
+            if win:cur+=1;best=max(best,cur)
+            else:cur=0
         return best
+    all_t=pd.concat([_results["home_team"],_results["away_team"]]).unique()
+    win_streaks={t:streak(t) for t in all_t}
+    home_g=_results.groupby("home_team")["home_goals"].sum()
+    away_g=_results.groupby("away_team")["away_goals"].sum()
+    total_g=(home_g.add(away_g,fill_value=0)).sort_values(ascending=False)
+    return title_map, titles, win_streaks, total_g
 
-    all_t = pd.concat([results_df["home_team"], results_df["away_team"]]).unique()
-    win_streaks = {t: get_max_streak(t, "W") for t in all_t}
+title_map, titles, win_streaks, total_goals_all = compute_records(results)
 
-    biggest_wins = results_df.copy()
-    biggest_wins["gdiff"] = abs(biggest_wins["home_goals"] - biggest_wins["away_goals"])
-    biggest = biggest_wins.nlargest(10, "gdiff")[["season", "home_team", "away_team", "score", "city", "gdiff"]]
+# ── Helpers ───────────────────────────────────────────────
+_PLOTLY_BASE = dict(
+    paper_bgcolor=CARD, plot_bgcolor=CARD,
+    font=dict(color=WHITE, family="IBM Plex Sans, Cairo, sans-serif", size=12),
+    margin=dict(l=10, r=10, t=40, b=10),
+    xaxis=dict(gridcolor=LINE, zerolinecolor=LINE, tickfont=dict(color=MUTED)),
+    yaxis=dict(gridcolor=LINE, zerolinecolor=LINE, tickfont=dict(color=MUTED)),
+    legend=dict(bgcolor=CARD, bordercolor=LINE, font=dict(color=WHITE)),
+    hoverlabel=dict(bgcolor=CARD, bordercolor=LINE, font_color=WHITE),
+)
 
-    top_scorers_home = results_df.groupby("home_team")["home_goals"].sum()
-    top_scorers_away = results_df.groupby("away_team")["away_goals"].sum()
-    total_goals_all = (top_scorers_home.add(top_scorers_away, fill_value=0)).sort_values(ascending=False)
-
-    return title_map, titles, win_streaks, biggest, total_goals_all
-
-title_map, titles, win_streaks, biggest_wins, total_goals_all = compute_records(results)
-
-# ── Helper functions ─────────────────────────────────
-def mpl_dark(fig):
-    fig.patch.set_facecolor(CARD)
-    for ax in fig.axes:
-        ax.set_facecolor(CARD)
-        ax.tick_params(colors="#aaa", labelsize=8.5)
-        ax.xaxis.label.set_color("#aaa")
-        ax.yaxis.label.set_color("#aaa")
-        ax.title.set_color(WHITE)
-        for sp in ax.spines.values():
-            sp.set_edgecolor("#2a2a2a")
+def dark_fig(title="", height=350, **kwargs):
+    layout = dict(**_PLOTLY_BASE, title=dict(text=title, font=dict(color=WHITE, size=13)), height=height)
+    layout.update(kwargs)
+    return go.Figure(layout=go.Layout(**layout))
 
 def predict_match(home, away):
-    h = latest_form[latest_form["team"] == home]
-    a = latest_form[latest_form["team"] == away]
-    if h.empty or a.empty: return None
-    h, a = h.iloc[0], a.iloc[0]
-    h_enc = le_home.transform([home])[0]
-    a_enc = le_away.transform([away])[0]
-    feat = pd.DataFrame([[h_enc, a_enc,
-        h["form_points"], a["form_points"],
-        h["form_scored"], a["form_scored"],
-        h["form_conceded"], a["form_conceded"],
-        h["form_win_rate"], a["form_win_rate"]]], columns=FEATURE_COLS)
-    return model.predict_proba(feat)[0]
+    return predict_match_proba(model, home, away, latest_form, le_home, le_away,
+                                team_features, feature_cols, squad_latest=squad_latest)
 
-def get_team_form_dots(team, n=5):
-    s = results[results["season"] == latest_season]
-    tm = s[(s["home_team"] == team) | (s["away_team"] == team)].sort_values("gameweek").tail(n)
-    dots = ""
-    for _, r in tm.iterrows():
-        is_home = r["home_team"] == team
-        if (is_home and r["result"] == "H") or (not is_home and r["result"] == "A"):
-            dots += f'<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{GREEN};margin:0 2px;"></span>'
-        elif r["result"] == "D":
-            dots += f'<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{GOLD};margin:0 2px;"></span>'
-        else:
-            dots += f'<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{RED};margin:0 2px;"></span>'
+def form_dots(team, n=5):
+    s=results[results["season"]==latest_season]
+    tm=s[(s["home_team"]==team)|(s["away_team"]==team)].sort_values("gameweek").tail(n)
+    dots=""
+    for _,r in tm.iterrows():
+        ih=r["home_team"]==team
+        win=(ih and r["result"]=="H") or (not ih and r["result"]=="A")
+        draw=r["result"]=="D"
+        color=GREEN if win else (GOLD if draw else RED)
+        dots+=f'<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{color};margin:0 2px"></span>'
     return dots
 
-def team_season_pts(team, season):
-    s = results[results["season"] == season]
-    pts = 0
-    for _, r in s.iterrows():
-        if r["home_team"] == team:
-            if r["result"] == "H": pts += 3
-            elif r["result"] == "D": pts += 1
-        elif r["away_team"] == team:
-            if r["result"] == "A": pts += 3
-            elif r["result"] == "D": pts += 1
+def team_pts_in_season(team, season):
+    s=results[results["season"]==season]
+    pts=0
+    for _,r in s.iterrows():
+        if r["home_team"]==team:
+            if r["result"]=="H":pts+=3
+            elif r["result"]=="D":pts+=1
+        elif r["away_team"]==team:
+            if r["result"]=="A":pts+=3
+            elif r["result"]=="D":pts+=1
     return pts
 
+def get_team_identity(team):
+    """Returns (headline_id, [trait_ids]) — language-neutral IDs, resolved via TRAITS."""
+    trait_ids = []
+    season_df = results[results["season"] == latest_season]
+    matches = season_df[(season_df["home_team"]==team) | (season_df["away_team"]==team)]
+    if matches.empty:
+        matches = results[(results["home_team"]==team) | (results["away_team"]==team)].tail(20)
+    if matches.empty:
+        return "balanced", []
 
-# ── Sidebar ──────────────────────────────────────────
+    gf = matches.apply(lambda r: r["home_goals"] if r["home_team"]==team else r["away_goals"], axis=1)
+    ga = matches.apply(lambda r: r["away_goals"] if r["home_team"]==team else r["home_goals"], axis=1)
+    gf_pg = gf.mean() if len(gf) else 0
+    ga_pg = ga.mean() if len(ga) else 0
+    league_gf_pg = season_df["total_goals"].mean() / 2 if len(season_df) else 1.2
+
+    home_m = matches[matches["home_team"]==team]
+    away_m = matches[matches["away_team"]==team]
+    home_win_rate = (home_m["result"]=="H").mean() if len(home_m) else 0
+    away_win_rate = (away_m["result"]=="A").mean() if len(away_m) else 0
+
+    if gf_pg >= league_gf_pg * 1.25: trait_ids.append("attack")
+    if ga_pg <= league_gf_pg * 0.65: trait_ids.append("def_fortress")
+    if ga_pg >= league_gf_pg * 1.4: trait_ids.append("leaky")
+    if home_win_rate - away_win_rate >= 0.25: trait_ids.append("home_fortress")
+    if away_win_rate - home_win_rate >= 0.15: trait_ids.append("road_warrior")
+
+    if team_features is not None and team in team_features.index:
+        sv_rank = team_features["squad_value_eur"].rank(ascending=False)[team]
+        n_teams = len(team_features)
+        if sv_rank >= n_teams * 0.6 and gf_pg >= league_gf_pg: trait_ids.append("punching")
+        if sv_rank <= n_teams * 0.25: trait_ids.append("galacticos")
+        ts = team_features.loc[team,"top_scorer_goals"]; tgs = team_features.loc[team,"total_goals_season"]
+        if tgs and tgs > 0 and ts/tgs >= 0.35: trait_ids.append("one_man")
+
+    if not trait_ids: trait_ids.append("balanced")
+    return trait_ids[0], trait_ids[1:4]
+
+def trait_text(tid, lang):
+    emoji, en_t, en_d, ar_t, ar_d = TRAITS[tid]
+    return (emoji, ar_t, ar_d) if lang == "ar" else (emoji, en_t, en_d)
+
+
+# ── Sidebar (language toggle lives here, defines `lang`/`t` for the rest) ─
 with st.sidebar:
-    st.markdown(f'<div class="section-label">Saudi Pro League</div>', unsafe_allow_html=True)
-    st.markdown("## Data Hub")
-    st.markdown(f'<span class="badge">ML</span><span class="badge">15 Seasons</span><br><br>', unsafe_allow_html=True)
-    st.metric("Total Matches", f"{len(results):,}")
-    st.metric("Total Goals", f"{int(results['total_goals'].sum()):,}")
-    st.metric("Teams Ever", int(pd.concat([results['home_team'], results['away_team']]).nunique()))
-    st.metric("Model Accuracy", "49%  (+57% vs random)")
+    lang_choice = st.radio("🌐 Language / اللغة", ["English", "العربية"],
+                            horizontal=True, label_visibility="collapsed")
+    lang = "ar" if lang_choice == "العربية" else "en"
+    t = T[lang]
+    ar_cls = " ar-font" if lang == "ar" else ""
+
+    def tn(team):
+        return TEAM_AR.get(team, team) if lang == "ar" else team
+
+    def localize_df(df):
+        if lang != "ar": return df
+        d = df.copy()
+        for col in ["home_team", "away_team", "Champion"]:
+            if col in d.columns:
+                d[col] = d[col].map(tn)
+        return d.rename(columns=COL_AR)
+
+    st.markdown(f'<div class="section-label">{t["sidebar_league"]}</div>', unsafe_allow_html=True)
+    st.markdown(f"## {t['sidebar_hub']}")
+    st.markdown(f'<span class="badge">{t["badge_ml"]}</span> <span class="badge badge-gold">{t["badge_seasons"]}</span><br><br>', unsafe_allow_html=True)
+    st.metric(t["m_matches"], f"{len(results):,}")
+    st.metric(t["m_goals"], f"{int(results['total_goals'].sum()):,}")
+    st.metric(t["m_teams"], int(pd.concat([results['home_team'],results['away_team']]).nunique()))
+    st.metric(t["m_acc"], t["m_acc_val"])
     st.divider()
-    st.markdown(f'<div style="color:{MUTED};font-size:.73rem">🏆 Most titles: Al Hilal (6)<br>⚡ Longest win streak: Al Hilal (24 games)<br>🔥 Highest score: 10 goals (Al Fateh 5–5 Damac)</div>', unsafe_allow_html=True)
+    facts_html = t["facts"].format(t1=tn("Al Hilal"), t2=tn("Al Fateh"), t3=tn("Damac"))
+    st.markdown(f'<div style="color:{MUTED};font-size:.73rem">{facts_html}</div>', unsafe_allow_html=True)
+    st.divider()
+    st.markdown(f'<a style="color:{GREEN};font-size:.78rem;text-decoration:none;font-weight:700" href="{GITHUB_URL}" target="_blank">{t["star_gh"]}</a>', unsafe_allow_html=True)
 
-
-# ── Hero ─────────────────────────────────────────────
-champion = sim_standings.index[0]
+# ── RTL page flip ──────────────────────────────────────────
+# `lang` only exists after the sidebar runs, so this has to be a second,
+# separate <style> injection — it overrides nothing in the base block above,
+# it just adds the one thing that was missing: an actual `direction` on the
+# containers that hold everything else, so the whole app mirrors instead of
+# just the text inside individual elements.
+DIR   = "rtl" if lang == "ar" else "ltr"
+ALIGN = "right" if lang == "ar" else "left"
 st.markdown(f"""
-<div class="hero">
-  <h1>Saudi Pro League Analyzer</h1>
-  <div class="sub">Machine learning · 15 seasons · 3,392 matches &nbsp;·&nbsp; Predicted next champion: <strong style="color:{GOLD}">{champion}</strong></div>
-</div>
+<style>
+html, body, .stApp,
+[data-testid="stAppViewContainer"],
+[data-testid="stHeader"],
+[data-testid="stSidebar"],
+[data-testid="stSidebarContent"],
+.main, .block-container {{
+    direction: {DIR};
+}}
+.block-container, [data-testid="stSidebar"], [data-testid="stSidebarContent"] {{
+    text-align: {ALIGN};
+}}
+[data-testid="stMetric"], [data-testid="metric-container"] {{
+    text-align: {ALIGN};
+}}
+[data-testid="stMarkdownContainer"] {{
+    text-align: {ALIGN};
+}}
+/* Streamlit's own widgets (selectbox, radio, buttons) keep their internal
+   ltr chrome — only the surrounding layout and our own text mirror. */
+</style>
 """, unsafe_allow_html=True)
 
-
-# ── Tabs ─────────────────────────────────────────────
-tabs = st.tabs([
-    "🔮 Match Predictor",
-    "🏆 Next Season",
-    "🗂 Knockout Bracket",
-    "⚔️ Head to Head",
-    "👤 Team Profile",
-    "📜 All-Time Records",
-    "📈 Analytics",
-])
-tab1,tab2,tab3,tab4,tab5,tab6,tab7 = tabs
-
-
-# ════════════════════════════════════════════════════
-# TAB 1 — MATCH PREDICTOR
-# ════════════════════════════════════════════════════
-with tab1:
-    st.markdown('<div class="section-label">Pick a fixture</div>', unsafe_allow_html=True)
-    c1, c_vs, c2 = st.columns([5,1,5])
-    with c1:
-        home = st.selectbox("🏠 Home Team", teams, key="ph")
-    with c_vs:
-        st.markdown("<div style='text-align:center;font-size:1.4rem;font-weight:900;color:#333;padding-top:1.7rem'>VS</div>", unsafe_allow_html=True)
-    with c2:
-        away = st.selectbox("✈️ Away Team", [t for t in teams if t != home], key="pa")
-
-    predict_clicked = st.button("⚡ Predict Result", use_container_width=True)
-
-    if predict_clicked:
-        proba = predict_match(home, away)
-        if proba is not None:
-            hw, dr, aw = proba
-            best = max(hw, dr, aw)
-
-            p1, p2, p3 = st.columns(3)
-            for col, pct, label, color in [
-                (p1, hw, f"🏠 {home} Win", GREEN if hw==best else WHITE),
-                (p2, dr, "🤝 Draw", GOLD if dr==best else WHITE),
-                (p3, aw, f"✈️ {away} Win", BLUE if aw==best else WHITE),
-            ]:
-                with col:
-                    st.markdown(f'<div class="predbox"><div class="predpct" style="color:{color}">{pct*100:.0f}%</div><div class="predlbl">{label}</div></div>', unsafe_allow_html=True)
-
-            st.markdown("<br>", unsafe_allow_html=True)
-
-            # Probability gradient bar
-            fig, ax = plt.subplots(figsize=(9, 0.5))
-            ax.barh(0, hw, color=GREEN, height=1)
-            ax.barh(0, dr, left=hw, color=GOLD, height=1)
-            ax.barh(0, aw, left=hw+dr, color=BLUE, height=1)
-            ax.set_xlim(0,1); ax.axis("off")
-            mpl_dark(fig); fig.patch.set_facecolor(DARK)
-            st.pyplot(fig, use_container_width=True)
-
-            # Form + stats comparison
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.markdown('<div class="section-label">Team Comparison</div>', unsafe_allow_html=True)
-            fc1, fc2 = st.columns(2)
-            for col, team in [(fc1, home), (fc2, away)]:
-                with col:
-                    dots = get_team_form_dots(team)
-                    f = latest_form[latest_form["team"] == team]
-                    ppg = f"{f.iloc[0]['form_points']:.2f}" if not f.empty else "—"
-                    scored = f"{f.iloc[0]['form_scored']:.2f}" if not f.empty else "—"
-                    conceded = f"{f.iloc[0]['form_conceded']:.2f}" if not f.empty else "—"
-                    win_streak = win_streaks.get(team, 0)
-                    title_count = titles.get(team, 0)
-                    st.markdown(f"""
-                    <div class="card">
-                      <div style="font-weight:800;font-size:1rem;margin-bottom:.7rem">{team}</div>
-                      <div style="margin-bottom:.5rem">{dots}</div>
-                      <div style="display:flex;gap:1rem;margin-top:.8rem;flex-wrap:wrap">
-                        <div><div style="color:{MUTED};font-size:.68rem;text-transform:uppercase">Pts/Game</div><div style="font-weight:700">{ppg}</div></div>
-                        <div><div style="color:{MUTED};font-size:.68rem;text-transform:uppercase">Avg Scored</div><div style="font-weight:700">{scored}</div></div>
-                        <div><div style="color:{MUTED};font-size:.68rem;text-transform:uppercase">Avg Conceded</div><div style="font-weight:700">{conceded}</div></div>
-                        <div><div style="color:{MUTED};font-size:.68rem;text-transform:uppercase">Best Streak</div><div style="font-weight:700">{win_streak}W</div></div>
-                        <div><div style="color:{MUTED};font-size:.68rem;text-transform:uppercase">Titles</div><div style="font-weight:700;color:{GOLD}">{title_count} 🏆</div></div>
-                      </div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-            # H2H quick preview
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.markdown('<div class="section-label">Quick Head-to-Head</div>', unsafe_allow_html=True)
-            h2h = results[((results["home_team"]==home)&(results["away_team"]==away))|
-                          ((results["home_team"]==away)&(results["away_team"]==home))]
-            if not h2h.empty:
-                def team_r(row, t):
-                    if row["home_team"]==t: return "W" if row["result"]=="H" else ("D" if row["result"]=="D" else "L")
-                    return "W" if row["result"]=="A" else ("D" if row["result"]=="D" else "L")
-                hw_wins = (h2h.apply(lambda r: team_r(r,home),axis=1)=="W").sum()
-                aw_wins = (h2h.apply(lambda r: team_r(r,away),axis=1)=="W").sum()
-                draws_h = (h2h.apply(lambda r: team_r(r,home),axis=1)=="D").sum()
-                hc1,hc2,hc3,hc4 = st.columns(4)
-                hc1.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GREEN}">{hw_wins}</div><div class="h2hlbl">{home}</div></div>', unsafe_allow_html=True)
-                hc2.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GOLD}">{draws_h}</div><div class="h2hlbl">Draws</div></div>', unsafe_allow_html=True)
-                hc3.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{BLUE}">{aw_wins}</div><div class="h2hlbl">{away}</div></div>', unsafe_allow_html=True)
-                hc4.markdown(f'<div class="h2hbox"><div class="h2hnum">{len(h2h)}</div><div class="h2hlbl">Total</div></div>', unsafe_allow_html=True)
-
-
-# ════════════════════════════════════════════════════
-# TAB 2 — NEXT SEASON
-# ════════════════════════════════════════════════════
-with tab2:
-    champ_pts = int(sim_standings.iloc[0])
+def github_box(key="gh_default"):
     st.markdown(f"""
-    <div class="champ">
-      <div class="ctrophy">🏆</div>
-      <div class="cname">{champion}</div>
-      <div class="csub">Predicted champion · {champ_pts} points · Season after {latest_season}</div>
+    <div class="ghbox">
+      <h3>{t['gh_box_title']}</h3>
+      <div class="ghsub">{t['gh_box_sub']} · {t[key]}</div>
+      <a class="ghbtn" href="{GITHUB_URL}" target="_blank">{t['gh_view_btn']}</a>
     </div>
     """, unsafe_allow_html=True)
 
-    col_t, col_c = st.columns([1,1])
-    with col_t:
-        st.markdown('<div class="section-label">Predicted Final Table</div>', unsafe_allow_html=True)
-        n = len(sim_standings)
-        for i, (team, pts) in enumerate(sim_standings.items(), 1):
-            border = f"border-left:3px solid {GOLD}" if i==1 else \
-                     f"border-left:3px solid {GREEN}" if i<=4 else \
-                     f"border-left:3px solid {BLUE}" if i<=6 else \
-                     (f"border-left:3px solid {RED}" if i>=n-2 else "")
-            gclass = "g" if i<=3 else ""
-            badge_bg = "#2a1f00" if i==1 else "#0f2e0f"
-            badge_col = GOLD if i==1 else GREEN
-            st.markdown(f"""
-            <div class="srow" style="{border}">
-              <div class="spos {gclass}">{i}</div>
-              <div class="sname">{team}</div>
-              <div class="spts" style="background:{badge_bg};color:{badge_col}">{int(pts)}</div>
-            </div>
-            """, unsafe_allow_html=True)
-        st.markdown(f'<div style="font-size:.68rem;color:{MUTED};margin-top:.5rem">🥇 Champion &nbsp;|&nbsp; 🟢 Top 4 (CL zone) &nbsp;|&nbsp; 🔵 Top 6 &nbsp;|&nbsp; 🔴 Relegation</div>', unsafe_allow_html=True)
+# ── Radar chart helper ─────────────────────────────────────────────────
+def get_radar_values(team):
+    f = latest_form[latest_form["team"] == team]
+    form_points = float(f.iloc[0]["form_points"]) if not f.empty else 1.0
+    form_scored = float(f.iloc[0]["form_scored"]) if not f.empty else 1.2
+    form_conceded = float(f.iloc[0]["form_conceded"]) if not f.empty else 1.2
+    if team_features is not None and team in team_features.index:
+        tf = team_features.loc[team]
+        squad_val = float(tf["squad_value_eur_norm"]); afc = float(tf["afc_coeff_norm"]); coach = float(tf["coach_winrate"])
+    else:
+        squad_val, afc, coach = 0.5, 0.5, 0.5
+    attack = min(form_scored / 3.0, 1.0)
+    defense = max(0.0, 1.0 - min(form_conceded / 3.0, 1.0))
+    form_norm = min(form_points / 3.0, 1.0)
+    return {"Attack":attack,"Defense":defense,"Squad Value":squad_val,"Coach":coach,"Form":form_norm,"AFC Pedigree":afc}
 
-    with col_c:
-        st.markdown('<div class="section-label">Points Chart</div>', unsafe_allow_html=True)
-        fig, ax = plt.subplots(figsize=(5, 7))
-        top = sim_standings.head(10)
-        colors = [GOLD if i==0 else GREEN if i<4 else BLUE if i<6 else "#333" for i in range(len(top))]
-        bars = ax.barh(range(len(top)), top.values, color=colors, height=0.65, edgecolor="none")
-        ax.set_yticks(range(len(top))); ax.set_yticklabels(top.index, fontsize=9)
-        ax.invert_yaxis(); ax.set_xlabel("Predicted Points")
-        for bar, val in zip(bars, top.values):
-            ax.text(bar.get_width()+.5, bar.get_y()+bar.get_height()/2, str(int(val)), va="center", color=WHITE, fontsize=8, fontweight="bold")
-        ax.set_xlim(0, max(top.values)*1.14)
-        mpl_dark(fig); st.pyplot(fig, use_container_width=True)
+def radar_chart(home, away):
+    home_d = get_radar_values(home); away_d = get_radar_values(away)
+    cats = list(home_d.keys()); cats_closed = cats + [cats[0]]
+    hv = list(home_d.values()); hv_c = hv + [hv[0]]
+    av = list(away_d.values()); av_c = av + [av[0]]
+    fig = go.Figure()
+    fig.add_trace(go.Scatterpolar(
+        r=hv_c, theta=cats_closed, name=tn(home),
+        fill="toself", fillcolor=f"rgba(31,203,130,0.18)",
+        line=dict(color=GREEN, width=2.5),
+        hovertemplate="%{theta}: %{r:.2f}<extra>" + tn(home) + "</extra>",
+    ))
+    fig.add_trace(go.Scatterpolar(
+        r=av_c, theta=cats_closed, name=tn(away),
+        fill="toself", fillcolor=f"rgba(124,108,240,0.15)",
+        line=dict(color=BLUE, width=2.5),
+        hovertemplate="%{theta}: %{r:.2f}<extra>" + tn(away) + "</extra>",
+    ))
+    fig.update_layout(
+        polar=dict(
+            bgcolor=CARD,
+            radialaxis=dict(visible=True, range=[0,1], tickfont=dict(color=MUTED, size=9),
+                            gridcolor=LINE, linecolor=LINE),
+            angularaxis=dict(tickfont=dict(color=WHITE, size=11), gridcolor=LINE, linecolor=LINE),
+        ),
+        paper_bgcolor=CARD, plot_bgcolor=CARD,
+        legend=dict(bgcolor=CARD, bordercolor=LINE, font=dict(color=WHITE)),
+        hoverlabel=dict(bgcolor=CARD, bordercolor=LINE, font_color=WHITE),
+        margin=dict(l=30, r=30, t=30, b=30),
+        height=380,
+    )
+    return fig
 
-        st.markdown('<div class="section-label" style="margin-top:1rem">Title Race Probability</div>', unsafe_allow_html=True)
-        total_pts = sim_standings.sum()
-        top5 = sim_standings.head(5)
-        fig2, ax2 = plt.subplots(figsize=(5,2.5))
-        probs = (top5.values / total_pts * 100)
-        ax2.pie(probs, labels=top5.index, autopct="%1.0f%%", startangle=90,
-                colors=[GOLD, GREEN, BLUE, "#e67e22", "#8e44ad"],
-                textprops={"color":WHITE,"fontsize":8}, wedgeprops={"edgecolor":DARK,"linewidth":2})
-        ax2.set_title("Share of predicted points (top 5)", color=WHITE, fontsize=9)
-        mpl_dark(fig2); st.pyplot(fig2, use_container_width=True)
+# ── Hero ──────────────────────────────────────────────────
+st.markdown(f"""
+<div class="hero cut-corner">
+  <div class="eyebrow">{t['hero_eyebrow']}</div>
+  <h1 class="{ar_cls.strip()}">{t['hero_title']}</h1>
+  <div class="sub">{t['hero_sub']}<strong style="color:{GOLD}">{tn(champion)}</strong></div>
+</div>
+""", unsafe_allow_html=True)
+
+tab1,tab2,tab3,tab4,tab5,tab6,tab7,tab8 = st.tabs([t["tab1"],t["tab2"],t["tab3"],t["tab4"],t["tab5"],t["tab6"],t["tab7"],t["tab8"]])
 
 
 # ════════════════════════════════════════════════════
-# TAB 3 — KNOCKOUT BRACKET
+# TAB 1 — MATCH PREDICTOR (+ Radar Chart)
+# ════════════════════════════════════════════════════
+with tab1:
+    st.markdown(f'<div class="section-label">{t["pick_fixture"]}</div>', unsafe_allow_html=True)
+    c1,cvs,c2=st.columns([5,1,5])
+    with c1: home=st.selectbox(t["home_team"],teams,key="ph",format_func=tn)
+    with cvs: st.markdown(f"<div style='text-align:center;font-size:1.4rem;font-weight:900;color:#333;padding-top:1.7rem'>{t['vs']}</div>",unsafe_allow_html=True)
+    with c2: away=st.selectbox(t["away_team"],[x for x in teams if x!=home],key="pa",format_func=tn)
+
+    if st.button(t["predict_btn"], use_container_width=True):
+        proba=predict_match(home,away)
+        if proba is not None:
+            hw,dr,aw=proba; best=max(hw,dr,aw)
+            p1,p2,p3=st.columns(3)
+            for col,pct,label,color in [
+                (p1,hw,f"🏠 {tn(home)} {t['win']}",GREEN if hw==best else WHITE),
+                (p2,dr,f"🤝 {t['draw']}",GOLD if dr==best else WHITE),
+                (p3,aw,f"✈️ {tn(away)} {t['win']}",BLUE if aw==best else WHITE)]:
+                with col: st.markdown(f'<div class="predbox"><div class="predpct" style="color:{color}">{pct*100:.0f}%</div><div class="predlbl">{label}</div></div>',unsafe_allow_html=True)
+
+            st.markdown("<br>",unsafe_allow_html=True)
+            fig_prob = go.Figure()
+            fig_prob.add_trace(go.Bar(x=[hw], y=[""], orientation="h", name=f"{tn(home)} Win",
+                marker_color=GREEN, hovertemplate=f"{tn(home)} Win: {hw*100:.0f}%<extra></extra>"))
+            fig_prob.add_trace(go.Bar(x=[dr], y=[""], orientation="h", name=t["draw"],
+                marker_color=GOLD, hovertemplate=f"{t['draw']}: {dr*100:.0f}%<extra></extra>"))
+            fig_prob.add_trace(go.Bar(x=[aw], y=[""], orientation="h", name=f"{tn(away)} Win",
+                marker_color=BLUE, hovertemplate=f"{tn(away)} Win: {aw*100:.0f}%<extra></extra>"))
+            fig_prob.update_layout(barmode="stack", paper_bgcolor=DARK, plot_bgcolor=DARK,
+                showlegend=True, legend=dict(orientation="h", bgcolor=DARK, font=dict(color=WHITE)),
+                xaxis=dict(visible=False, range=[0,1]), yaxis=dict(visible=False),
+                margin=dict(l=0,r=0,t=0,b=0), height=60,
+                hoverlabel=dict(bgcolor=CARD, bordercolor=LINE, font_color=WHITE))
+            st.plotly_chart(fig_prob, use_container_width=True, config={"displayModeBar": False})
+
+            st.markdown("<br>",unsafe_allow_html=True)
+            rc1, rc2 = st.columns([1, 1])
+            with rc1:
+                st.markdown(f'<div class="section-label">{t["team_dna"]}</div>',unsafe_allow_html=True)
+                fig_radar = radar_chart(home, away)
+                st.plotly_chart(fig_radar, use_container_width=True, config={"displayModeBar": False})
+            with rc2:
+                st.markdown(f'<div class="section-label">{t["team_comp"]}</div>',unsafe_allow_html=True)
+                for team in [home, away]:
+                    dots=form_dots(team)
+                    f=latest_form[latest_form["team"]==team]
+                    ppg=f"{f.iloc[0]['form_points']:.2f}" if not f.empty else "—"
+                    t_titles=titles.get(team,0); t_streak=win_streaks.get(team,0)
+                    champ_prob=title_pct.get(team,0)
+                    st.markdown(f"""<div class="card" style="margin-bottom:.6rem">
+                      <div style="font-weight:800;font-size:.95rem;margin-bottom:.5rem">{tn(team)}</div>
+                      <div style="margin-bottom:.4rem">{dots}</div>
+                      <div style="display:flex;gap:1rem;flex-wrap:wrap;font-size:.78rem">
+                        <div><span style="color:{MUTED}">{t["pts_game"]}</span> <strong>{ppg}</strong></div>
+                        <div><span style="color:{MUTED}">{t["streak"]}</span> <strong>{t_streak}</strong></div>
+                        <div><span style="color:{MUTED}">{t["titles_lbl"]}</span> <strong style="color:{GOLD}">{t_titles}</strong></div>
+                        <div><span style="color:{MUTED}">{t["title_chance"]}</span> <strong style="color:{GREEN}">{champ_prob:.0f}%</strong></div>
+                      </div></div>""",unsafe_allow_html=True)
+
+            h2h=results[((results["home_team"]==home)&(results["away_team"]==away))|
+                        ((results["home_team"]==away)&(results["away_team"]==home))]
+            if not h2h.empty:
+                st.markdown("<br>",unsafe_allow_html=True)
+                st.markdown(f'<div class="section-label">{t["quick_h2h"]}</div>',unsafe_allow_html=True)
+                def tr(row,tm_): return "W" if (row["home_team"]==tm_ and row["result"]=="H") or (row["away_team"]==tm_ and row["result"]=="A") else ("D" if row["result"]=="D" else "L")
+                hw_w=(h2h.apply(lambda r:tr(r,home),axis=1)=="W").sum()
+                aw_w=(h2h.apply(lambda r:tr(r,away),axis=1)=="W").sum()
+                draws=(h2h.apply(lambda r:tr(r,home),axis=1)=="D").sum()
+                hc1,hc2,hc3,hc4=st.columns(4)
+                hc1.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GREEN}">{hw_w}</div><div class="h2hlbl">{tn(home)}</div></div>',unsafe_allow_html=True)
+                hc2.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GOLD}">{draws}</div><div class="h2hlbl">{t["draws"]}</div></div>',unsafe_allow_html=True)
+                hc3.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{BLUE}">{aw_w}</div><div class="h2hlbl">{tn(away)}</div></div>',unsafe_allow_html=True)
+                hc4.markdown(f'<div class="h2hbox"><div class="h2hnum">{len(h2h)}</div><div class="h2hlbl">{t["total"]}</div></div>',unsafe_allow_html=True)
+
+    github_box("gh_default")
+
+
+# ════════════════════════════════════════════════════
+# TAB 2 — BEAT THE MODEL
+# ════════════════════════════════════════════════════
+with tab2:
+    st.markdown(f'<div class="section-label">{t["btm_question"]}</div>', unsafe_allow_html=True)
+    st.caption(t["btm_caption"])
+
+    if "btm_human_score" not in st.session_state:
+        st.session_state.btm_human_score = 0
+        st.session_state.btm_model_score = 0
+        st.session_state.btm_rounds = 0
+        st.session_state.btm_match = None
+        st.session_state.btm_revealed = False
+
+    def new_matchup():
+        st.session_state.btm_match = features_df.sample(1).iloc[0]
+        st.session_state.btm_revealed = False
+
+    sc1, sc2, sc3 = st.columns(3)
+    sc1.markdown(f'<div style="text-align:center"><span class="score-pill" style="background:#0f2e0f;color:{GREEN}">{t["you"]}: {st.session_state.btm_human_score}</span></div>', unsafe_allow_html=True)
+    sc2.markdown(f'<div style="text-align:center;color:{MUTED};padding-top:8px">{st.session_state.btm_rounds} {t["rounds_played"]}</div>', unsafe_allow_html=True)
+    sc3.markdown(f'<div style="text-align:center"><span class="score-pill" style="background:#0f1e2e;color:{BLUE}">{t["model"]}: {st.session_state.btm_model_score}</span></div>', unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    if st.session_state.btm_match is None:
+        new_matchup()
+
+    m = st.session_state.btm_match
+    st.markdown(f"""
+    <div class="vs-card cut-corner">
+      <div style="color:{MUTED};font-size:.75rem;text-transform:uppercase;letter-spacing:.08em">{m['season']} · {t['gameweek']} {int(m['gameweek'])}</div>
+      <div class="matchup{ar_cls}" style="font-family:'Anton',sans-serif;text-transform:uppercase;font-size:1.7rem;font-weight:400;margin:.6rem 0">{tn(m['home_team'])} <span style="color:{MUTED};font-family:'IBM Plex Sans',sans-serif;text-transform:none">{t['vs'].lower() if lang=='en' else t['vs']}</span> {tn(m['away_team'])}</div>
+      <div style="color:{MUTED};font-size:.8rem">{t['score_hidden']}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    if not st.session_state.btm_revealed:
+        g1, g2, g3 = st.columns(3)
+        guess = None
+        if g1.button(f"🏠 {tn(m['home_team'])} {t['win']}", use_container_width=True, key="guess_h"):
+            guess = "H"
+        if g2.button(f"🤝 {t['draw']}", use_container_width=True, key="guess_d"):
+            guess = "D"
+        if g3.button(f"✈️ {tn(m['away_team'])} {t['win']}", use_container_width=True, key="guess_a"):
+            guess = "A"
+
+        if guess is not None:
+            X = pd.DataFrame([m[feature_cols]], columns=feature_cols)
+            proba = model.predict_proba(X)[0]
+            model_pick = ["H", "D", "A"][int(np.argmax(proba))]
+            actual = m["result"]
+
+            st.session_state.btm_rounds += 1
+            human_correct = guess == actual
+            model_correct = model_pick == actual
+            if human_correct: st.session_state.btm_human_score += 1
+            if model_correct: st.session_state.btm_model_score += 1
+
+            st.session_state.btm_last = {
+                "guess": guess, "model_pick": model_pick, "actual": actual,
+                "proba": proba, "human_correct": human_correct, "model_correct": model_correct,
+            }
+            st.session_state.btm_revealed = True
+            st.rerun()
+
+    else:
+        last = st.session_state.btm_last
+        label_map = {"H": f"{tn(m['home_team'])} {t['win']}", "D": t["draw"], "A": f"{tn(m['away_team'])} {t['win']}"}
+
+        st.markdown(f"""
+        <div class="vs-card cut-corner" style="border-color:{GOLD}">
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:1.3rem;font-weight:700">{t['final_score']}: {m['score']}</div>
+          <div style="color:{GOLD};font-weight:700;margin-top:.3rem">{t['actual_result']}: {label_map[last['actual']]}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        rc1, rc2 = st.columns(2)
+        with rc1:
+            icon = "✅" if last["human_correct"] else "❌"
+            st.markdown(f'<div class="card" style="text-align:center"><div style="font-size:.75rem;color:{MUTED};text-transform:uppercase">{t["your_guess"]}</div><div style="font-size:1.2rem;font-weight:700;margin-top:.3rem">{icon} {label_map[last["guess"]]}</div></div>', unsafe_allow_html=True)
+        with rc2:
+            icon2 = "✅" if last["model_correct"] else "❌"
+            st.markdown(f'<div class="card" style="text-align:center"><div style="font-size:.75rem;color:{MUTED};text-transform:uppercase">{t["model_predicted"]}</div><div style="font-size:1.2rem;font-weight:700;margin-top:.3rem">{icon2} {label_map[last["model_pick"]]} <span style="color:{MUTED};font-size:.8rem">({max(last["proba"])*100:.0f}% {t["confident"]})</span></div></div>', unsafe_allow_html=True)
+
+        if last["human_correct"] and not last["model_correct"]:
+            st.success(t["beat_model_msg"]); st.balloons()
+        elif last["model_correct"] and not last["human_correct"]:
+            st.info(t["model_got_it"])
+        elif last["human_correct"] and last["model_correct"]:
+            st.info(t["both_correct"])
+        else:
+            st.warning(t["tough_one"])
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button(t["next_matchup"], use_container_width=True):
+            new_matchup(); st.rerun()
+
+    if st.session_state.btm_rounds >= 3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button(t["reset_score"], use_container_width=False):
+            st.session_state.btm_human_score = 0
+            st.session_state.btm_model_score = 0
+            st.session_state.btm_rounds = 0
+            new_matchup(); st.rerun()
+
+    github_box("gh_btm")
+
+
+# ════════════════════════════════════════════════════
+# TAB 3 — NEXT SEASON FORECAST
 # ════════════════════════════════════════════════════
 with tab3:
-    st.markdown('<div class="section-label">Simulated Knockout Cup — Top 8 Teams</div>', unsafe_allow_html=True)
-    st.caption("Top 8 from predicted standings enter a single-elimination bracket. Each match predicted by ML model.")
+    champ_chance=title_pct.get(champion,0)
+    st.markdown(f"""<div class="champ cut-corner">
+      <div style="font-size:3rem">🏆</div>
+      <div class="cname{ar_cls}">{tn(champion)}</div>
+      <div class="csub">{t['most_likely_champ']}{avg_pts.iloc[0]:.1f}{t['avg_pts_word']}{champ_chance:.0f}{t['win_prob_word']}<br>{t['based_on_30']}</div>
+    </div>""",unsafe_allow_html=True)
 
-    top8 = list(sim_standings.head(8).index)
+    ct,cc=st.columns([1,1])
+    with ct:
+        st.markdown(f'<div class="section-label">{t["predicted_table"]}</div>',unsafe_allow_html=True)
+        n=len(avg_pts)
+        for i,(team,pts) in enumerate(avg_pts.items(),1):
+            border=(f"border-left:3px solid {GOLD}" if i==1 else
+                    f"border-left:3px solid {GREEN}" if i<=4 else
+                    f"border-left:3px solid {BLUE}" if i<=6 else
+                    (f"border-left:3px solid {RED}" if i>=n-2 else ""))
+            bg=("#2a1f00" if i==1 else "#0f2e0f" if i<=4 else "#0f1e2e" if i<=6 else ("#1a0000" if i>=n-2 else CARD))
+            col=GOLD if i==1 else GREEN if i<=4 else BLUE if i<=6 else (RED if i>=n-2 else MUTED)
+            pct_bar=title_pct.get(team,0)
+            pct_txt=f' <span style="font-size:.7rem;color:{GREEN}">{pct_bar:.0f}% {t["title_word"]}</span>' if pct_bar>=3 else ""
+            st.markdown(f"""<div class="srow" style="{border}">
+              <div class="spos {'g' if i<=3 else ''}">{i}</div>
+              <div class="sname">{tn(team)}{pct_txt}</div>
+              <div class="spts" style="background:{bg};color:{col}">{pts:.1f}</div>
+            </div>""",unsafe_allow_html=True)
+        st.markdown(f'<div style="font-size:.67rem;color:{MUTED};margin-top:.5rem">{t["legend_zones"]}</div>',unsafe_allow_html=True)
 
-    def run_match(t1, t2):
-        p = predict_match(t1, t2)
-        if p is None: return t1, 0
-        return (t1, p[0]) if p[0] >= p[2] else (t2, p[2])
+    with cc:
+        st.markdown(f'<div class="section-label">{t["points_pred"]}</div>',unsafe_allow_html=True)
+        top=avg_pts.head(10)
+        bar_colors=[GOLD if i==0 else GREEN if i<4 else BLUE if i<6 else "#444" for i in range(len(top))]
+        fig_pts = dark_fig("Avg Predicted Points", height=420)
+        fig_pts.add_trace(go.Bar(
+            x=top.values, y=[tn(t_) for t_ in top.index], orientation="h",
+            marker_color=bar_colors, text=[f"{v:.1f}" for v in top.values],
+            textposition="outside", textfont=dict(color=WHITE, size=11),
+            hovertemplate="%{y}: %{x:.1f} pts<extra></extra>",
+        ))
+        fig_pts.update_layout(yaxis=dict(autorange="reversed", tickfont=dict(color=WHITE, size=10)),
+                               xaxis=dict(title="Avg Predicted Points", range=[0, max(top.values)*1.2]),
+                               showlegend=False, margin=dict(l=10,r=60,t=40,b=10))
+        st.plotly_chart(fig_pts, use_container_width=True, config={"displayModeBar": False})
 
-    qf_pairs = [(top8[0],top8[7]),(top8[1],top8[6]),(top8[2],top8[5]),(top8[3],top8[4])]
+        st.markdown(f'<div class="section-label" style="margin-top:1rem">{t["title_race_prob"]}</div>',unsafe_allow_html=True)
+        top5_pct=title_pct[title_pct>0].head(6)
+        if not top5_pct.empty:
+            pie_colors=[GOLD,GREEN,BLUE,"#FF8C42",PURPLE,"#FF5A5F"][:len(top5_pct)]
+            fig_pie = go.Figure(go.Pie(
+                labels=[tn(t_) for t_ in top5_pct.index], values=top5_pct.values,
+                marker=dict(colors=pie_colors, line=dict(color=DARK, width=2)),
+                textfont=dict(color=WHITE, size=11), hole=0.35,
+                hovertemplate="%{label}: %{value:.0f}%<extra></extra>",
+            ))
+            fig_pie.update_layout(paper_bgcolor=CARD, plot_bgcolor=CARD, height=260,
+                legend=dict(bgcolor=CARD, font=dict(color=WHITE)),
+                hoverlabel=dict(bgcolor=CARD, font_color=WHITE),
+                margin=dict(l=0,r=0,t=10,b=0))
+            st.plotly_chart(fig_pie, use_container_width=True, config={"displayModeBar": False})
 
-    st.markdown('<div class="brlabel">Quarter Finals</div>', unsafe_allow_html=True)
-    qf_cols = st.columns(4)
-    sf_teams = []
-    for i, (t1,t2) in enumerate(qf_pairs):
-        winner, prob = run_match(t1, t2)
-        loser = t2 if winner==t1 else t1
-        sf_teams.append(winner)
-        with qf_cols[i]:
-            st.markdown(f'<div class="bm"><div class="bw">✓ {winner} <span style="font-size:.72rem;color:{MUTED}">{prob*100:.0f}%</span></div><div style="height:3px"></div><div class="bl">✗ {loser}</div></div>', unsafe_allow_html=True)
+    st.divider()
+    st.markdown(f'<div class="section-label">{t["live_walkthrough"]}</div>',unsafe_allow_html=True)
+    st.caption(t["walkthrough_caption"])
+    if st.button(t["run_sim_btn"], use_container_width=True):
+        with st.spinner(t["simulating"]):
+            import random as _r; _r.seed(99); np.random.seed(99)
+            fixtures=[(h,a) for h in teams for a in teams if h!=a]; _r.shuffle(fixtures)
+            gameweeks=[fixtures[i*9:(i+1)*9] for i in range(34)]
+            form2={}
+            for _,row in latest_form.iterrows():
+                form2[row["team"]]={k:row[k] for k in ["form_points","form_scored","form_conceded","form_win_rate"]}
+            table2={tm_:0 for tm_ in teams}; alpha=0.25
+            pts_history={tm_:[] for tm_ in teams}
 
-    st.markdown('<div class="brlabel">Semi Finals</div>', unsafe_allow_html=True)
-    sf_pairs = [(sf_teams[0],sf_teams[3]),(sf_teams[1],sf_teams[2])]
-    sf_cols = st.columns([1,2,2,1])
-    final_teams = []
-    for i,(t1,t2) in enumerate(sf_pairs):
-        winner, prob = run_match(t1, t2)
-        loser = t2 if winner==t1 else t1
-        final_teams.append(winner)
-        with sf_cols[i*2+(0 if i==0 else 1)]:
-            st.markdown(f'<div class="bm"><div class="bw">✓ {winner} <span style="font-size:.72rem;color:{MUTED}">{prob*100:.0f}%</span></div><div style="height:3px"></div><div class="bl">✗ {loser}</div></div>', unsafe_allow_html=True)
+            def form2_df():
+                return pd.DataFrame([{"team":tm_, **v} for tm_,v in form2.items()])
 
-    st.markdown('<div class="brlabel">🏆 Grand Final</div>', unsafe_allow_html=True)
-    fw, fprob = run_match(final_teams[0], final_teams[1])
-    fl = final_teams[1] if fw==final_teams[0] else final_teams[0]
-    _, fc, _ = st.columns([2,2,2])
-    with fc:
-        st.markdown(f'<div class="bm" style="border-color:{GOLD};text-align:center"><div style="font-size:1.6rem">🏆</div><div class="bw" style="font-size:1.1rem;color:{GOLD}">{fw}</div><div style="color:{MUTED};font-size:.74rem;margin-top:.3rem">defeats {fl} · {fprob*100:.0f}% win probability</div></div>', unsafe_allow_html=True)
+            for gw,matches in enumerate(gameweeks):
+                for home2,away2 in matches:
+                    if home2 not in form2 or away2 not in form2: continue
+                    feat2 = build_feature_row(home2, away2, form2_df(), le_home, le_away,
+                                               team_features, feature_cols)
+                    if feat2 is None: continue
+                    proba2=model.predict_proba(feat2)[0]
+                    outcome2=np.random.choice(["H","D","A"],p=proba2)
+                    hf2,af2=form2[home2],form2[away2]
+                    avg_h2=max(0.5,hf2["form_scored"]*0.85+af2["form_conceded"]*0.15)
+                    avg_a2=max(0.5,af2["form_scored"]*0.85+hf2["form_conceded"]*0.15)
+                    hg2=int(np.random.poisson(avg_h2)); ag2=int(np.random.poisson(avg_a2))
+                    if outcome2=="H" and hg2<=ag2: hg2=ag2+1
+                    elif outcome2=="A" and ag2<=hg2: ag2=hg2+1
+                    elif outcome2=="D": ag2=hg2
+                    if outcome2=="H": table2[home2]+=3; h_p2,a_p2,h_w2,a_w2=3,0,1,0
+                    elif outcome2=="A": table2[away2]+=3; h_p2,a_p2,h_w2,a_w2=0,3,0,1
+                    else: table2[home2]+=1;table2[away2]+=1; h_p2,a_p2,h_w2,a_w2=1,1,0,0
+                    for t2,p2,s2,c2w,w2 in [(home2,h_p2,hg2,ag2,h_w2),(away2,a_p2,ag2,hg2,a_w2)]:
+                        form2[t2]["form_points"]=(1-alpha)*form2[t2]["form_points"]+alpha*p2
+                        form2[t2]["form_scored"]=(1-alpha)*form2[t2]["form_scored"]+alpha*s2
+                        form2[t2]["form_conceded"]=(1-alpha)*form2[t2]["form_conceded"]+alpha*c2w
+                        form2[t2]["form_win_rate"]=(1-alpha)*form2[t2]["form_win_rate"]+alpha*w2
+                for t2 in teams: pts_history[t2].append(table2.get(t2,0))
 
-    # Third place
-    third_loser_1 = sf_teams[3] if sf_teams[0]==final_teams[0] else sf_teams[0]
-    third_loser_2 = sf_teams[2] if sf_teams[1]==final_teams[1] else sf_teams[1]
-    tp_winner, tp_prob = run_match(third_loser_1, third_loser_2)
-    st.markdown(f'<div style="text-align:center;margin-top:.5rem;color:{MUTED};font-size:.8rem">🥉 Third place: <strong style="color:{WHITE}">{tp_winner}</strong></div>', unsafe_allow_html=True)
+        final_winner=max(table2,key=table2.get)
+        st.success(t["sim_champ_msg"].format(team=tn(final_winner), pts=table2[final_winner]))
+        top6=[tm_ for tm_,_ in sorted(table2.items(),key=lambda x:-x[1])[:6]]
+        colors_race=[GOLD,GREEN,BLUE,"#FF8C42",PURPLE,"#FF5A5F"]
+        fig_race = dark_fig("Title Race — Points Accumulation (top 6)", height=400)
+        for i,tm_ in enumerate(top6):
+            fig_race.add_trace(go.Scatter(
+                x=list(range(1,35)), y=pts_history[tm_], name=tn(tm_),
+                line=dict(color=colors_race[i], width=2.5),
+                mode="lines", hovertemplate=f"GW %{{x}} · {tn(tm_)}: %{{y}} pts<extra></extra>",
+            ))
+        fig_race.update_layout(xaxis_title="Gameweek", yaxis_title="Points",
+                                legend=dict(bgcolor=CARD, font=dict(color=WHITE)))
+        st.plotly_chart(fig_race, use_container_width=True, config={"displayModeBar": False})
+
+    github_box("gh_sim")
 
 
 # ════════════════════════════════════════════════════
 # TAB 4 — HEAD TO HEAD
 # ════════════════════════════════════════════════════
 with tab4:
-    st.markdown('<div class="section-label">All-Time Head to Head</div>', unsafe_allow_html=True)
-    all_teams_ever = sorted(pd.concat([results["home_team"], results["away_team"]]).unique())
-    hc1, hc2 = st.columns(2)
-    with hc1: h2h_a = st.selectbox("Team A", all_teams_ever, index=all_teams_ever.index("Al Hilal") if "Al Hilal" in all_teams_ever else 0)
-    with hc2: h2h_b = st.selectbox("Team B", [t for t in all_teams_ever if t!=h2h_a], index=0)
-
-    h2h_df = results[((results["home_team"]==h2h_a)&(results["away_team"]==h2h_b))|
-                     ((results["home_team"]==h2h_b)&(results["away_team"]==h2h_a))].copy()
-
+    st.markdown(f'<div class="section-label">{t["all_time_h2h"]}</div>',unsafe_allow_html=True)
+    all_t_ever=sorted(pd.concat([results["home_team"],results["away_team"]]).unique())
+    hc1,hc2=st.columns(2)
+    with hc1: h2h_a=st.selectbox(t["team_a"],all_t_ever,index=0,format_func=tn)
+    with hc2: h2h_b=st.selectbox(t["team_b"],[x for x in all_t_ever if x!=h2h_a],index=0,format_func=tn)
+    h2h_df=results[((results["home_team"]==h2h_a)&(results["away_team"]==h2h_b))|
+                   ((results["home_team"]==h2h_b)&(results["away_team"]==h2h_a))].copy()
     if h2h_df.empty:
-        st.warning("No historical matches found between these teams.")
+        st.warning(t["no_h2h"])
     else:
-        def tr(row, team):
-            if row["home_team"]==team: return "W" if row["result"]=="H" else("D" if row["result"]=="D" else "L")
-            return "W" if row["result"]=="A" else("D" if row["result"]=="D" else "L")
-
-        a_wins = (h2h_df.apply(lambda r: tr(r,h2h_a),axis=1)=="W").sum()
-        b_wins = (h2h_df.apply(lambda r: tr(r,h2h_b),axis=1)=="W").sum()
-        draws  = (h2h_df.apply(lambda r: tr(r,h2h_a),axis=1)=="D").sum()
-        total  = len(h2h_df)
-        g_a = int(h2h_df.apply(lambda r: r["home_goals"] if r["home_team"]==h2h_a else r["away_goals"],axis=1).sum())
-        g_b = int(h2h_df.apply(lambda r: r["home_goals"] if r["home_team"]==h2h_b else r["away_goals"],axis=1).sum())
-
-        m1,m2,m3,m4,m5 = st.columns(5)
-        m1.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GREEN}">{a_wins}</div><div class="h2hlbl">{h2h_a}</div></div>', unsafe_allow_html=True)
-        m2.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GOLD}">{draws}</div><div class="h2hlbl">Draws</div></div>', unsafe_allow_html=True)
-        m3.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{BLUE}">{b_wins}</div><div class="h2hlbl">{h2h_b}</div></div>', unsafe_allow_html=True)
-        m4.markdown(f'<div class="h2hbox"><div class="h2hnum">{g_a}–{g_b}</div><div class="h2hlbl">Goals</div></div>', unsafe_allow_html=True)
-        m5.markdown(f'<div class="h2hbox"><div class="h2hnum">{total}</div><div class="h2hlbl">Matches</div></div>', unsafe_allow_html=True)
-
-        st.markdown("<br>", unsafe_allow_html=True)
-        pc1,pc2 = st.columns(2)
+        def tr2(row,team): return "W" if (row["home_team"]==team and row["result"]=="H") or (row["away_team"]==team and row["result"]=="A") else ("D" if row["result"]=="D" else "L")
+        a_wins=(h2h_df.apply(lambda r:tr2(r,h2h_a),axis=1)=="W").sum()
+        b_wins=(h2h_df.apply(lambda r:tr2(r,h2h_b),axis=1)=="W").sum()
+        draws=(h2h_df.apply(lambda r:tr2(r,h2h_a),axis=1)=="D").sum()
+        total=len(h2h_df)
+        g_a=int(h2h_df.apply(lambda r:r["home_goals"] if r["home_team"]==h2h_a else r["away_goals"],axis=1).sum())
+        g_b=int(h2h_df.apply(lambda r:r["home_goals"] if r["home_team"]==h2h_b else r["away_goals"],axis=1).sum())
+        m1,m2,m3,m4,m5=st.columns(5)
+        m1.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GREEN}">{a_wins}</div><div class="h2hlbl">{tn(h2h_a)}</div></div>',unsafe_allow_html=True)
+        m2.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GOLD}">{draws}</div><div class="h2hlbl">{t["draws"]}</div></div>',unsafe_allow_html=True)
+        m3.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{BLUE}">{b_wins}</div><div class="h2hlbl">{tn(h2h_b)}</div></div>',unsafe_allow_html=True)
+        m4.markdown(f'<div class="h2hbox"><div class="h2hnum">{g_a}–{g_b}</div><div class="h2hlbl">{t["goals"]}</div></div>',unsafe_allow_html=True)
+        m5.markdown(f'<div class="h2hbox"><div class="h2hnum">{total}</div><div class="h2hlbl">{t["matches"]}</div></div>',unsafe_allow_html=True)
+        st.markdown("<br>",unsafe_allow_html=True)
+        pc1,pc2=st.columns(2)
         with pc1:
-            fig,ax = plt.subplots(figsize=(4.5,3.5))
-            ax.pie([a_wins,draws,b_wins],labels=[h2h_a,"Draw",h2h_b],
-                   colors=[GREEN,GOLD,BLUE],autopct="%1.0f%%",startangle=90,
-                   textprops={"color":WHITE,"fontsize":9},wedgeprops={"edgecolor":DARK,"linewidth":2})
-            ax.set_title("Win share",color=WHITE,fontsize=10)
-            mpl_dark(fig); st.pyplot(fig,use_container_width=True)
-
+            fig_ws = go.Figure(go.Pie(
+                labels=[tn(h2h_a), t["draws"], tn(h2h_b)], values=[a_wins, draws, b_wins],
+                marker=dict(colors=[GREEN,GOLD,BLUE], line=dict(color=DARK, width=2)),
+                textfont=dict(color=WHITE), hole=0.3,
+                hovertemplate="%{label}: %{value} wins<extra></extra>",
+            ))
+            fig_ws.update_layout(paper_bgcolor=CARD, height=280, margin=dict(l=0,r=0,t=30,b=0),
+                title=dict(text=t["win_share"], font=dict(color=WHITE, size=12)),
+                legend=dict(bgcolor=CARD, font=dict(color=WHITE)),
+                hoverlabel=dict(bgcolor=CARD, font_color=WHITE))
+            st.plotly_chart(fig_ws, use_container_width=True, config={"displayModeBar": False})
         with pc2:
-            seasons_played = sorted(h2h_df["season"].unique())
-            goals_by_s = [h2h_df[h2h_df["season"]==s]["total_goals"].sum() for s in seasons_played]
-            fig2,ax2 = plt.subplots(figsize=(4.5,3.5))
-            ax2.bar(range(len(seasons_played)), goals_by_s, color=GREEN, edgecolor="none", alpha=0.8)
-            ax2.set_xticks(range(len(seasons_played)))
-            ax2.set_xticklabels([s[:4] for s in seasons_played],rotation=45,fontsize=7)
-            ax2.set_ylabel("Goals")
-            ax2.set_title("Goals per season",color=WHITE,fontsize=10)
-            mpl_dark(fig2); st.pyplot(fig2,use_container_width=True)
-
-        # AI prediction for next match
-        st.markdown('<div class="section-label" style="margin-top:1rem">Next Meeting Prediction</div>', unsafe_allow_html=True)
-        pr_c1, pr_c2 = st.columns(2)
-        for col, home_t, away_t in [(pr_c1,h2h_a,h2h_b),(pr_c2,h2h_b,h2h_a)]:
-            p = predict_match(home_t, away_t)
+            seasons_p=sorted(h2h_df["season"].unique())
+            g_by_s=[h2h_df[h2h_df["season"]==s]["total_goals"].sum() for s in seasons_p]
+            fig_gs = dark_fig(t["goals_per_season"], height=280)
+            fig_gs.add_trace(go.Bar(x=[s[:4] for s in seasons_p], y=g_by_s, marker_color=GREEN,
+                hovertemplate="%{x}: %{y} goals<extra></extra>"))
+            fig_gs.update_layout(xaxis=dict(tickangle=-45), yaxis_title="Goals", showlegend=False)
+            st.plotly_chart(fig_gs, use_container_width=True, config={"displayModeBar": False})
+        st.markdown(f'<div class="section-label" style="margin-top:1rem">{t["next_meeting"]}</div>',unsafe_allow_html=True)
+        pr_c1,pr_c2=st.columns(2)
+        for col,ht,at in [(pr_c1,h2h_a,h2h_b),(pr_c2,h2h_b,h2h_a)]:
+            p=predict_match(ht,at)
             if p is not None:
                 with col:
-                    st.markdown(f"**{home_t} (H) vs {away_t} (A)**")
-                    fig3,ax3 = plt.subplots(figsize=(3.5,0.4))
-                    ax3.barh(0,p[0],color=GREEN,height=1)
-                    ax3.barh(0,p[1],left=p[0],color=GOLD,height=1)
-                    ax3.barh(0,p[2],left=p[0]+p[1],color=BLUE,height=1)
-                    ax3.set_xlim(0,1); ax3.axis("off")
-                    mpl_dark(fig3); fig3.patch.set_facecolor(DARK)
-                    st.pyplot(fig3,use_container_width=True)
+                    st.markdown(f"**{tn(ht)} (H) {t['vs']} {tn(at)} (A)**")
+                    fig_pb = go.Figure()
+                    fig_pb.add_trace(go.Bar(x=[p[0]], y=[""], orientation="h", name=f"{tn(ht)} Win", marker_color=GREEN, hovertemplate=f"{tn(ht)} Win: {p[0]*100:.0f}%<extra></extra>"))
+                    fig_pb.add_trace(go.Bar(x=[p[1]], y=[""], orientation="h", name=t["draw"], marker_color=GOLD, hovertemplate=f"{t['draw']}: {p[1]*100:.0f}%<extra></extra>"))
+                    fig_pb.add_trace(go.Bar(x=[p[2]], y=[""], orientation="h", name=f"{tn(at)} Win", marker_color=BLUE, hovertemplate=f"{tn(at)} Win: {p[2]*100:.0f}%<extra></extra>"))
+                    fig_pb.update_layout(barmode="stack", paper_bgcolor=DARK, plot_bgcolor=DARK,
+                        showlegend=False, xaxis=dict(visible=False, range=[0,1]),
+                        yaxis=dict(visible=False), margin=dict(l=0,r=0,t=0,b=0), height=50,
+                        hoverlabel=dict(bgcolor=CARD, font_color=WHITE))
+                    st.plotly_chart(fig_pb, use_container_width=True, config={"displayModeBar": False})
                     st.caption(f"🟢 {p[0]*100:.0f}%  🟡 {p[1]*100:.0f}%  🔵 {p[2]*100:.0f}%")
-
-        st.markdown('<div class="section-label" style="margin-top:1rem">Match History</div>', unsafe_allow_html=True)
-        recent = h2h_df.sort_values("season",ascending=False)[["season","home_team","score","away_team","city"]].reset_index(drop=True)
-        st.dataframe(recent, use_container_width=True, hide_index=True)
+        st.markdown(f'<div class="section-label" style="margin-top:1rem">{t["match_history"]}</div>',unsafe_allow_html=True)
+        hist = h2h_df.sort_values("season",ascending=False)[["season","home_team","score","away_team","city"]].reset_index(drop=True)
+        st.dataframe(localize_df(hist),use_container_width=True,hide_index=True)
+    github_box("gh_h2h")
 
 
 # ════════════════════════════════════════════════════
-# TAB 5 — TEAM PROFILE
+# TAB 5 — TEAM PROFILE (+ Team Identity)
 # ════════════════════════════════════════════════════
 with tab5:
-    st.markdown('<div class="section-label">Team Deep Dive</div>', unsafe_allow_html=True)
-    all_t = sorted(pd.concat([results["home_team"],results["away_team"]]).unique())
-    sel_team = st.selectbox("Select Team", all_t, index=all_t.index("Al Hilal") if "Al Hilal" in all_t else 0)
+    all_t2=sorted(pd.concat([results["home_team"],results["away_team"]]).unique())
+    sel_team=st.selectbox(t["select_team"],all_t2,index=0,format_func=tn)
 
-    tm_all = results[(results["home_team"]==sel_team)|(results["away_team"]==sel_team)]
-    def get_r(row,t):
-        if row["home_team"]==t: return "W" if row["result"]=="H" else("D" if row["result"]=="D" else "L")
-        return "W" if row["result"]=="A" else("D" if row["result"]=="D" else "L")
-    tm_results = tm_all.apply(lambda r: get_r(r,sel_team),axis=1)
-    total_played = len(tm_all)
-    total_w = (tm_results=="W").sum()
-    total_d = (tm_results=="D").sum()
-    total_l = (tm_results=="L").sum()
-    goals_for = int(tm_all.apply(lambda r: r["home_goals"] if r["home_team"]==sel_team else r["away_goals"],axis=1).sum())
-    goals_ag  = int(tm_all.apply(lambda r: r["away_goals"] if r["home_team"]==sel_team else r["home_goals"],axis=1).sum())
-    t_titles = titles.get(sel_team,0)
-    t_streak = win_streaks.get(sel_team,0)
-    seasons_played = sorted(tm_all["season"].unique())
+    headline_id, bullet_ids = get_team_identity(sel_team)
+    h_emoji, h_title, h_desc = trait_text(headline_id, lang)
+    chips_html = ""
+    for bid in bullet_ids:
+        b_emoji, b_title, _ = trait_text(bid, lang)
+        chips_html += f'<span class="trait-chip">{b_emoji} {b_title}</span>'
 
-    p1,p2,p3,p4,p5,p6 = st.columns(6)
-    p1.metric("Matches", total_played)
-    p2.metric("Wins", total_w)
-    p3.metric("Draws", total_d)
-    p4.metric("Losses", total_l)
-    p5.metric("Goals For/Against", f"{goals_for}/{goals_ag}")
-    p6.metric("Titles 🏆", t_titles)
+    st.markdown(f"""
+    <div class="identity-card">
+      <div style="color:{MUTED};font-size:.7rem;text-transform:uppercase;letter-spacing:.1em">{t['team_dna_card']}</div>
+      <div class="identity-headline{ar_cls}">{h_emoji} {h_title}</div>
+      <div class="identity-sub">{h_desc}</div>
+      {chips_html}
+    </div>
+    """, unsafe_allow_html=True)
 
-    st.markdown(f'<div style="margin:.5rem 0"><span class="badge badge-gold">Best streak: {t_streak}W</span><span class="badge">Win rate: {total_w/total_played*100:.0f}%</span></div>', unsafe_allow_html=True)
+    tm_all=results[(results["home_team"]==sel_team)|(results["away_team"]==sel_team)]
+    def get_r(row,tm_): return "W" if (row["home_team"]==tm_ and row["result"]=="H") or (row["away_team"]==tm_ and row["result"]=="A") else ("D" if row["result"]=="D" else "L")
+    tm_res=tm_all.apply(lambda r:get_r(r,sel_team),axis=1)
+    total_w=(tm_res=="W").sum(); total_d=(tm_res=="D").sum(); total_l=(tm_res=="L").sum()
+    gf=int(tm_all.apply(lambda r:r["home_goals"] if r["home_team"]==sel_team else r["away_goals"],axis=1).sum())
+    ga=int(tm_all.apply(lambda r:r["away_goals"] if r["home_team"]==sel_team else r["home_goals"],axis=1).sum())
+    t_titles=titles.get(sel_team,0); t_streak=win_streaks.get(sel_team,0)
+    seasons_p2=sorted(tm_all["season"].unique())
+    p1,p2,p3,p4,p5,p6=st.columns(6)
+    p1.metric(t["matches"],len(tm_all)); p2.metric(t["wins"],total_w); p3.metric(t["draws"],total_d)
+    p4.metric(t["losses"],total_l); p5.metric(t["goals_fa"],f"{gf}/{ga}"); p6.metric(f"{t['titles_lbl']} 🏆",t_titles)
+    next_chance=title_pct.get(sel_team,0)
+    st.markdown(f'<div style="margin:.5rem 0"><span class="badge badge-gold">{t["best_streak"]}: {t_streak}</span> <span class="badge">{t["win_rate"]}: {total_w/len(tm_all)*100:.0f}%</span> <span class="badge">{t["next_title_chance"]}: {next_chance:.0f}%</span></div>',unsafe_allow_html=True)
+    pts_by_s=[team_pts_in_season(sel_team,s) for s in seasons_p2]
+    xlbls = [s[:4] for s in seasons_p2]
+    # Trophy annotation text
+    trophy_text = ["🏆" if title_map.get(s)==sel_team else "" for s in seasons_p2]
+    fig_pts5 = dark_fig(f"{tn(sel_team)} {t['pts_per_season']}", height=300)
+    fig_pts5.add_trace(go.Scatter(
+        x=xlbls, y=pts_by_s, mode="lines+markers+text",
+        line=dict(color=GREEN, width=2.5), marker=dict(size=6, color=GREEN),
+        fill="tozeroy", fillcolor=f"rgba(31,203,130,0.12)",
+        text=trophy_text, textposition="top center", textfont=dict(size=14),
+        hovertemplate="%{x}: %{y} pts<extra></extra>",
+    ))
+    fig_pts5.update_layout(xaxis=dict(tickangle=-45), yaxis_title="Points", showlegend=False)
+    st.plotly_chart(fig_pts5, use_container_width=True, config={"displayModeBar": False})
 
-    # Points over seasons
-    st.markdown('<div class="section-label" style="margin-top:1rem">Points per Season</div>', unsafe_allow_html=True)
-    pts_by_season = [team_season_pts(sel_team, s) for s in seasons_played]
-    fig,ax = plt.subplots(figsize=(10,3))
-    season_labels = [s[:4] for s in seasons_played]
-    ax.fill_between(range(len(seasons_played)), pts_by_season, alpha=.25, color=GREEN)
-    ax.plot(range(len(seasons_played)), pts_by_season, color=GREEN, linewidth=2.5, marker="o", markersize=5)
-    for i,s in enumerate(seasons_played):
-        if title_map.get(s)==sel_team:
-            ax.annotate("🏆", (i, pts_by_season[i]), textcoords="offset points", xytext=(0,8), fontsize=12, ha="center")
-    ax.set_xticks(range(len(seasons_played)))
-    ax.set_xticklabels(season_labels, rotation=45, fontsize=8)
-    ax.set_ylabel("Points"); ax.set_title(f"{sel_team} — Points per Season", color=WHITE)
-    mpl_dark(fig); st.pyplot(fig, use_container_width=True)
-
-    rc1, rc2 = st.columns(2)
+    rc1,rc2=st.columns(2)
     with rc1:
-        st.markdown('<div class="section-label">Season-by-Season W/D/L</div>', unsafe_allow_html=True)
-        s_wins  = [len(results[(results["season"]==s)&((results["home_team"]==sel_team)|(results["away_team"]==sel_team))].apply(lambda r: get_r(r,sel_team),axis=1)[lambda x: x=="W"]) for s in seasons_played]
-        s_draws = [len(results[(results["season"]==s)&((results["home_team"]==sel_team)|(results["away_team"]==sel_team))].apply(lambda r: get_r(r,sel_team),axis=1)[lambda x: x=="D"]) for s in seasons_played]
-        s_loss  = [len(results[(results["season"]==s)&((results["home_team"]==sel_team)|(results["away_team"]==sel_team))].apply(lambda r: get_r(r,sel_team),axis=1)[lambda x: x=="L"]) for s in seasons_played]
-        xs = range(len(seasons_played))
-        fig2,ax2 = plt.subplots(figsize=(5,3))
-        ax2.bar(xs, s_wins, color=GREEN, label="W", edgecolor="none")
-        ax2.bar(xs, s_draws, bottom=s_wins, color=GOLD, label="D", edgecolor="none")
-        ax2.bar(xs, s_loss, bottom=[w+d for w,d in zip(s_wins,s_draws)], color=RED, label="L", edgecolor="none")
-        ax2.set_xticks(xs); ax2.set_xticklabels(season_labels,rotation=45,fontsize=7)
-        ax2.legend(fontsize=8,facecolor=CARD,edgecolor="#333",labelcolor=WHITE)
-        mpl_dark(fig2); st.pyplot(fig2,use_container_width=True)
-
+        s_wins=[len(tm_all[tm_all["season"]==s].apply(lambda r:get_r(r,sel_team),axis=1)[lambda x:x=="W"]) for s in seasons_p2]
+        s_draws=[len(tm_all[tm_all["season"]==s].apply(lambda r:get_r(r,sel_team),axis=1)[lambda x:x=="D"]) for s in seasons_p2]
+        s_loss=[len(tm_all[tm_all["season"]==s].apply(lambda r:get_r(r,sel_team),axis=1)[lambda x:x=="L"]) for s in seasons_p2]
+        fig_wdl = dark_fig("W/D/L by Season", height=280)
+        fig_wdl.add_trace(go.Bar(x=xlbls, y=s_wins, name="W", marker_color=GREEN, hovertemplate="%{x} Wins: %{y}<extra></extra>"))
+        fig_wdl.add_trace(go.Bar(x=xlbls, y=s_draws, name="D", marker_color=GOLD, hovertemplate="%{x} Draws: %{y}<extra></extra>"))
+        fig_wdl.add_trace(go.Bar(x=xlbls, y=s_loss, name="L", marker_color=RED, hovertemplate="%{x} Losses: %{y}<extra></extra>"))
+        fig_wdl.update_layout(barmode="stack", xaxis=dict(tickangle=-45), showlegend=True)
+        st.plotly_chart(fig_wdl, use_container_width=True, config={"displayModeBar": False})
     with rc2:
-        st.markdown('<div class="section-label">Goals Scored vs Conceded by Season</div>', unsafe_allow_html=True)
-        gf_by_s = [int(results[(results["season"]==s)&((results["home_team"]==sel_team)|(results["away_team"]==sel_team))].apply(lambda r: r["home_goals"] if r["home_team"]==sel_team else r["away_goals"],axis=1).sum()) for s in seasons_played]
-        ga_by_s = [int(results[(results["season"]==s)&((results["home_team"]==sel_team)|(results["away_team"]==sel_team))].apply(lambda r: r["away_goals"] if r["home_team"]==sel_team else r["home_goals"],axis=1).sum()) for s in seasons_played]
-        fig3,ax3 = plt.subplots(figsize=(5,3))
-        ax3.plot(xs,gf_by_s,color=GREEN,linewidth=2,marker="o",markersize=4,label="Scored")
-        ax3.plot(xs,ga_by_s,color=RED,linewidth=2,marker="o",markersize=4,label="Conceded")
-        ax3.fill_between(xs,gf_by_s,ga_by_s,where=[g>c for g,c in zip(gf_by_s,ga_by_s)],alpha=.15,color=GREEN)
-        ax3.fill_between(xs,gf_by_s,ga_by_s,where=[g<c for g,c in zip(gf_by_s,ga_by_s)],alpha=.15,color=RED)
-        ax3.set_xticks(xs); ax3.set_xticklabels(season_labels,rotation=45,fontsize=7)
-        ax3.legend(fontsize=8,facecolor=CARD,edgecolor="#333",labelcolor=WHITE)
-        mpl_dark(fig3); st.pyplot(fig3,use_container_width=True)
-
-    # Biggest wins & losses
-    st.markdown('<div class="section-label" style="margin-top:1rem">Biggest Wins & Worst Defeats</div>', unsafe_allow_html=True)
-    bc1, bc2 = st.columns(2)
+        gf_s=[int(tm_all[tm_all["season"]==s].apply(lambda r:r["home_goals"] if r["home_team"]==sel_team else r["away_goals"],axis=1).sum()) for s in seasons_p2]
+        ga_s=[int(tm_all[tm_all["season"]==s].apply(lambda r:r["away_goals"] if r["home_team"]==sel_team else r["home_goals"],axis=1).sum()) for s in seasons_p2]
+        fig_ga = dark_fig("Goals Scored vs Conceded", height=280)
+        fig_ga.add_trace(go.Scatter(x=xlbls, y=gf_s, name="Scored", line=dict(color=GREEN, width=2),
+            mode="lines+markers", fill="tonexty" if False else None,
+            hovertemplate="%{x} Scored: %{y}<extra></extra>"))
+        fig_ga.add_trace(go.Scatter(x=xlbls, y=ga_s, name="Conceded", line=dict(color=RED, width=2),
+            mode="lines+markers", hovertemplate="%{x} Conceded: %{y}<extra></extra>"))
+        fig_ga.update_layout(xaxis=dict(tickangle=-45), showlegend=True)
+        st.plotly_chart(fig_ga, use_container_width=True, config={"displayModeBar": False})
+    bw=tm_all.copy()
+    bw["gf2"]=bw.apply(lambda r:r["home_goals"] if r["home_team"]==sel_team else r["away_goals"],axis=1)
+    bw["ga2"]=bw.apply(lambda r:r["away_goals"] if r["home_team"]==sel_team else r["home_goals"],axis=1)
+    bw["gd2"]=bw["gf2"]-bw["ga2"]
+    bc1,bc2=st.columns(2)
     with bc1:
-        st.markdown("**Biggest Wins**")
-        bw = tm_all.copy()
-        bw["gf"] = bw.apply(lambda r: r["home_goals"] if r["home_team"]==sel_team else r["away_goals"],axis=1)
-        bw["ga"] = bw.apply(lambda r: r["away_goals"] if r["home_team"]==sel_team else r["home_goals"],axis=1)
-        bw["gd"] = bw["gf"]-bw["ga"]
-        top_wins = bw[bw["gd"]>0].nlargest(5,"gd")[["season","home_team","score","away_team"]].reset_index(drop=True)
-        st.dataframe(top_wins, use_container_width=True, hide_index=True)
+        st.markdown(f'<div class="section-label">{t["biggest_wins"]}</div>',unsafe_allow_html=True)
+        bwd = bw[bw["gd2"]>0].nlargest(5,"gd2")[["season","home_team","score","away_team"]].reset_index(drop=True)
+        st.dataframe(localize_df(bwd),use_container_width=True,hide_index=True)
     with bc2:
-        st.markdown("**Worst Defeats**")
-        top_loss = bw[bw["gd"]<0].nsmallest(5,"gd")[["season","home_team","score","away_team"]].reset_index(drop=True)
-        st.dataframe(top_loss, use_container_width=True, hide_index=True)
+        st.markdown(f'<div class="section-label">{t["worst_defeats"]}</div>',unsafe_allow_html=True)
+        bld = bw[bw["gd2"]<0].nsmallest(5,"gd2")[["season","home_team","score","away_team"]].reset_index(drop=True)
+        st.dataframe(localize_df(bld),use_container_width=True,hide_index=True)
+    github_box("gh_profile")
 
 
 # ════════════════════════════════════════════════════
 # TAB 6 — ALL-TIME RECORDS
 # ════════════════════════════════════════════════════
 with tab6:
-    st.markdown('<div class="section-label">All-Time Records & Milestones</div>', unsafe_allow_html=True)
-
-    rc1, rc2, rc3 = st.columns(3)
+    st.markdown(f'<div class="section-label">{t["all_time_records"]}</div>',unsafe_allow_html=True)
+    rc1,rc2,rc3=st.columns(3)
     with rc1:
-        st.markdown("**🏆 Title Winners**")
-        for team, cnt in titles.most_common():
-            bar = "█" * cnt
-            st.markdown(f'<div class="reccard"><div class="rtitle">{team}</div><div class="rval" style="color:{GOLD if cnt>=4 else GREEN}">{bar} {cnt}</div></div>', unsafe_allow_html=True)
-
+        st.markdown(f"**{t['title_winners']}**")
+        for team,cnt in titles.most_common():
+            st.markdown(f'<div class="reccard"><div class="rtitle">{tn(team)}</div><div class="rval" style="color:{"#C9A84C" if cnt>=4 else GREEN}">{"🏆"*cnt} {cnt}</div></div>',unsafe_allow_html=True)
     with rc2:
-        st.markdown("**⚡ Longest Win Streaks (All-Time)**")
-        top_streaks = sorted(win_streaks.items(), key=lambda x: -x[1])[:8]
-        for team, streak in top_streaks:
-            st.markdown(f'<div class="reccard"><div class="rtitle">{team}</div><div class="rval">{streak} consecutive wins</div></div>', unsafe_allow_html=True)
-
+        st.markdown(f"**{t['win_streaks']}**")
+        for team,streak in sorted(win_streaks.items(),key=lambda x:-x[1])[:8]:
+            st.markdown(f'<div class="reccard"><div class="rtitle">{tn(team)}</div><div class="rval">{streak} {t["consec_wins"]}</div></div>',unsafe_allow_html=True)
     with rc3:
-        st.markdown("**🎯 Most Goals Scored (All-Time)**")
-        for i, (team, goals) in enumerate(total_goals_all.head(8).items()):
-            st.markdown(f'<div class="reccard"><div class="rtitle">{team}</div><div class="rval" style="color:{GOLD if i==0 else WHITE}">{int(goals)} goals</div></div>', unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown('<div class="section-label">🔥 Most Thrilling Matches (Highest Scoring)</div>', unsafe_allow_html=True)
-    top_games = biggest_wins.copy()
-    top_games = results.copy()
-    top_games["gdiff"] = abs(top_games["home_goals"]-top_games["away_goals"])
-    top10_games = top_games.nlargest(10,"total_goals")[["season","home_team","score","away_team","total_goals","city"]].reset_index(drop=True)
-    top10_games.index += 1
-    st.dataframe(top10_games, use_container_width=True)
-
-    st.markdown('<div class="section-label" style="margin-top:1rem">📅 Season-by-Season Champions</div>', unsafe_allow_html=True)
-    champ_rows = []
+        st.markdown(f"**{t['most_goals_alltime']}**")
+        for i,(team,goals) in enumerate(total_goals_all.head(8).items()):
+            st.markdown(f'<div class="reccard"><div class="rtitle">{tn(team)}</div><div class="rval" style="color:{GOLD if i==0 else WHITE}">{int(goals)} {t["goals_word"]}</div></div>',unsafe_allow_html=True)
+    st.markdown("<br>",unsafe_allow_html=True)
+    st.markdown(f'<div class="section-label">{t["highest_scoring"]}</div>',unsafe_allow_html=True)
+    top10=results.nlargest(10,"total_goals")[["season","home_team","score","away_team","total_goals","city"]].reset_index(drop=True)
+    top10.index+=1; st.dataframe(localize_df(top10),use_container_width=True)
+    st.markdown(f'<div class="section-label" style="margin-top:1rem">{t["season_champs"]}</div>',unsafe_allow_html=True)
+    champ_rows=[]
     for season in sorted(results["season"].unique()):
-        s = results[results["season"]==season]
-        pts = {}
-        for _, r in s.iterrows():
-            h,a = r["home_team"],r["away_team"]
-            pts.setdefault(h,0);pts.setdefault(a,0)
-            if r["result"]=="H": pts[h]+=3
-            elif r["result"]=="A": pts[a]+=3
-            else: pts[h]+=1;pts[a]+=1
-        winner = max(pts, key=pts.get)
-        top2 = sorted(pts.items(),key=lambda x:-x[1])[:2]
-        margin = top2[0][1]-top2[1][1] if len(top2)>1 else 0
-        champ_rows.append({"Season":season,"Champion":winner,"Points":pts[winner],"Winning Margin":margin})
-    champ_df = pd.DataFrame(champ_rows)
-    st.dataframe(champ_df, use_container_width=True, hide_index=True)
-
-    st.markdown('<div class="section-label" style="margin-top:1rem">🏟️ Peak Attendance Matches</div>', unsafe_allow_html=True)
-    att_df = results.dropna(subset=["attendance"]).nlargest(10,"attendance")[["season","home_team","score","away_team","venue","attendance"]].reset_index(drop=True)
-    att_df["attendance"] = att_df["attendance"].astype(int)
-    st.dataframe(att_df, use_container_width=True, hide_index=True)
+        s=results[results["season"]==season]; pts={}
+        for _,r in s.iterrows():
+            h,a=r["home_team"],r["away_team"]; pts.setdefault(h,0);pts.setdefault(a,0)
+            if r["result"]=="H":pts[h]+=3
+            elif r["result"]=="A":pts[a]+=3
+            else:pts[h]+=1;pts[a]+=1
+        winner=max(pts,key=pts.get); top2=sorted(pts.items(),key=lambda x:-x[1])[:2]
+        margin=top2[0][1]-top2[1][1] if len(top2)>1 else 0
+        champ_rows.append({"Season":season,"Champion":winner,"Points":pts[winner],"Winning Margin (pts)":margin})
+    st.dataframe(localize_df(pd.DataFrame(champ_rows)),use_container_width=True,hide_index=True)
+    st.markdown(f'<div class="section-label" style="margin-top:1rem">{t["peak_attendance"]}</div>',unsafe_allow_html=True)
+    att_df=results.dropna(subset=["attendance"]).nlargest(10,"attendance")[["season","home_team","score","away_team","venue","attendance"]].reset_index(drop=True)
+    att_df["attendance"]=att_df["attendance"].astype(int); st.dataframe(localize_df(att_df),use_container_width=True,hide_index=True)
+    github_box("gh_records")
 
 
 # ════════════════════════════════════════════════════
 # TAB 7 — ANALYTICS
 # ════════════════════════════════════════════════════
 with tab7:
-    st.markdown('<div class="section-label">League-Wide Analytics</div>', unsafe_allow_html=True)
-
-    a1, a2 = st.columns(2)
+    a1,a2=st.columns(2)
     with a1:
-        st.markdown("**Goals per match — 15 seasons**")
-        avg_g = results.groupby("season")["total_goals"].mean()
-        fig,ax = plt.subplots(figsize=(5.5,3))
-        ax.fill_between(range(len(avg_g)),avg_g.values,alpha=.2,color=GREEN)
-        ax.plot(range(len(avg_g)),avg_g.values,color=GREEN,linewidth=2.5,marker="o",markersize=5)
-        ax.axhline(avg_g.mean(),color=GOLD,linestyle="--",linewidth=1.2,alpha=.7)
-        ax.set_xticks(range(len(avg_g))); ax.set_xticklabels([s[:4] for s in avg_g.index],rotation=45,fontsize=7)
-        ax.set_ylabel("Avg Goals/Match")
-        ax.annotate(f"Avg {avg_g.mean():.2f}", xy=(len(avg_g)-1,avg_g.mean()), color=GOLD, fontsize=8, xytext=(0,6), textcoords="offset points")
-        mpl_dark(fig); st.pyplot(fig,use_container_width=True)
-
+        avg_g=results.groupby("season")["total_goals"].mean()
+        fig_ag = dark_fig("Goals per Match by Season", height=300)
+        fig_ag.add_trace(go.Scatter(x=[s[:4] for s in avg_g.index], y=avg_g.values,
+            mode="lines+markers", line=dict(color=GREEN, width=2.5), marker=dict(size=6),
+            fill="tozeroy", fillcolor="rgba(31,203,130,0.12)",
+            hovertemplate="%{x}: %{y:.2f} goals/match<extra></extra>"))
+        fig_ag.add_hline(y=avg_g.mean(), line=dict(color=GOLD, dash="dash", width=1.2),
+            annotation_text="avg", annotation_font_color=GOLD)
+        fig_ag.update_layout(xaxis=dict(tickangle=-45), yaxis_title="Avg Goals/Match", showlegend=False)
+        st.plotly_chart(fig_ag, use_container_width=True, config={"displayModeBar": False})
     with a2:
-        st.markdown("**Home / Away / Draw rates over time**")
-        h_r = results.groupby("season").apply(lambda x:(x["result"]=="H").mean())
-        a_r = results.groupby("season").apply(lambda x:(x["result"]=="A").mean())
-        d_r = results.groupby("season").apply(lambda x:(x["result"]=="D").mean())
-        xs=range(len(h_r))
-        fig2,ax2 = plt.subplots(figsize=(5.5,3))
-        ax2.plot(xs,h_r.values,color=GREEN,linewidth=2,label="Home Win")
-        ax2.plot(xs,a_r.values,color=BLUE,linewidth=2,label="Away Win")
-        ax2.plot(xs,d_r.values,color=GOLD,linewidth=2,label="Draw")
-        ax2.set_xticks(xs); ax2.set_xticklabels([s[:4] for s in h_r.index],rotation=45,fontsize=7)
-        ax2.set_ylabel("Rate"); ax2.legend(fontsize=8,facecolor=CARD,edgecolor="#333",labelcolor=WHITE)
-        mpl_dark(fig2); st.pyplot(fig2,use_container_width=True)
-
-    b1, b2 = st.columns(2)
+        h_r=results.groupby("season").apply(lambda x:(x["result"]=="H").mean())
+        a_r=results.groupby("season").apply(lambda x:(x["result"]=="A").mean())
+        d_r=results.groupby("season").apply(lambda x:(x["result"]=="D").mean())
+        xlbls7=[s[:4] for s in h_r.index]
+        fig_har = dark_fig("Home / Away / Draw Rates Over Time", height=300)
+        fig_har.add_trace(go.Scatter(x=xlbls7, y=h_r.values, name="Home Win", line=dict(color=GREEN, width=2), hovertemplate="%{x} Home: %{y:.0%}<extra></extra>"))
+        fig_har.add_trace(go.Scatter(x=xlbls7, y=a_r.values, name="Away Win", line=dict(color=BLUE, width=2), hovertemplate="%{x} Away: %{y:.0%}<extra></extra>"))
+        fig_har.add_trace(go.Scatter(x=xlbls7, y=d_r.values, name="Draw", line=dict(color=GOLD, width=2), hovertemplate="%{x} Draw: %{y:.0%}<extra></extra>"))
+        fig_har.update_layout(xaxis=dict(tickangle=-45), yaxis_title="Rate")
+        st.plotly_chart(fig_har, use_container_width=True, config={"displayModeBar": False})
+    b1,b2=st.columns(2)
     with b1:
-        st.markdown("**Goals by gameweek (avg across all seasons)**")
-        gw_g = results.groupby("gameweek")["total_goals"].mean()
-        fig3,ax3 = plt.subplots(figsize=(5.5,3))
-        colors_gw = [GOLD if v==gw_g.max() else GREEN for v in gw_g.values]
-        ax3.bar(gw_g.index, gw_g.values, color=colors_gw, edgecolor="none", width=0.8)
-        ax3.set_xlabel("Gameweek"); ax3.set_ylabel("Avg Goals")
-        ax3.axhline(gw_g.mean(),color=WHITE,linestyle="--",linewidth=1,alpha=.4)
-        mpl_dark(fig3); st.pyplot(fig3,use_container_width=True)
-
+        gw_g=results.groupby("gameweek")["total_goals"].mean()
+        gw_clrs=[GOLD if v==gw_g.max() else GREEN for v in gw_g.values]
+        fig_gw = dark_fig("Goals by Gameweek (Avg All Seasons)", height=300)
+        fig_gw.add_trace(go.Bar(x=list(gw_g.index), y=gw_g.values, marker_color=gw_clrs,
+            hovertemplate="GW %{x}: %{y:.2f} goals<extra></extra>"))
+        fig_gw.add_hline(y=gw_g.mean(), line=dict(color=WHITE, dash="dash", width=1), opacity=0.4)
+        fig_gw.update_layout(xaxis_title="Gameweek", yaxis_title="Avg Goals", showlegend=False)
+        st.plotly_chart(fig_gw, use_container_width=True, config={"displayModeBar": False})
     with b2:
-        st.markdown("**Attendance trend (avg per season)**")
-        att_by_s = results.dropna(subset=["attendance"]).groupby("season")["attendance"].mean()
-        fig4,ax4 = plt.subplots(figsize=(5.5,3))
-        ax4.bar(range(len(att_by_s)),att_by_s.values,color=BLUE,edgecolor="none",alpha=.8)
-        ax4.set_xticks(range(len(att_by_s)))
-        ax4.set_xticklabels([s[:4] for s in att_by_s.index],rotation=45,fontsize=7)
-        ax4.set_ylabel("Avg Attendance")
-        covid_idx = list(att_by_s.index).index("2020/21") if "2020/21" in att_by_s.index else None
-        if covid_idx: ax4.annotate("COVID",xy=(covid_idx,att_by_s.iloc[covid_idx]),xytext=(0,8),textcoords="offset points",color=RED,fontsize=8,ha="center")
-        mpl_dark(fig4); st.pyplot(fig4,use_container_width=True)
+        att_by_s=results.dropna(subset=["attendance"]).groupby("season")["attendance"].mean()
+        att_text=["⚠️ COVID" if s=="2020/21" else "" for s in att_by_s.index]
+        fig_att = dark_fig("Attendance by Season", height=300)
+        fig_att.add_trace(go.Bar(x=[s[:4] for s in att_by_s.index], y=att_by_s.values,
+            marker_color=BLUE, text=att_text, textposition="outside", textfont=dict(color=RED, size=10),
+            hovertemplate="%{x}: %{y:,.0f} avg attendance<extra></extra>"))
+        fig_att.update_layout(xaxis=dict(tickangle=-45), yaxis_title="Avg Attendance", showlegend=False)
+        st.plotly_chart(fig_att, use_container_width=True, config={"displayModeBar": False})
+    st.divider()
+    st.markdown(f'<div class="section-label">{t["season_drilldown"]}</div>',unsafe_allow_html=True)
+    sel_s=st.select_slider(t["season_word"],options=sorted(results["season"].unique()),value=latest_season)
+    sd=results[results["season"]==sel_s]
+    d1,d2,d3,d4,d5=st.columns(5)
+    d1.metric(t["matches"],len(sd)); d2.metric(t["goals"],int(sd["total_goals"].sum()))
+    d3.metric(t["avg_goals"],f"{sd['total_goals'].mean():.2f}"); d4.metric(t["home_win_pct"],f"{(sd['result']=='H').mean()*100:.0f}%")
+    d5.metric(t["champion_word"],tn(title_map.get(sel_s,"TBD")))
+    tg=(sd.groupby("home_team")["home_goals"].sum().add(sd.groupby("away_team")["away_goals"].sum(),fill_value=0)).sort_values(ascending=False)
+    tg_clrs=[GOLD if i==0 else GREEN for i in range(len(tg))]
+    fig_tg = dark_fig(f"Goals per Team — {sel_s}", height=300)
+    fig_tg.add_trace(go.Bar(x=[tn(t_) for t_ in tg.index], y=tg.values, marker_color=tg_clrs,
+        hovertemplate="%{x}: %{y} goals<extra></extra>"))
+    fig_tg.update_layout(xaxis=dict(tickangle=-45), showlegend=False)
+    st.plotly_chart(fig_tg, use_container_width=True, config={"displayModeBar": False})
+    github_box("gh_analytics")
 
-    st.markdown('<div class="section-label" style="margin-top:1rem">Season Drill-Down</div>', unsafe_allow_html=True)
-    sel_s = st.select_slider("Choose Season", options=sorted(results["season"].unique()), value=latest_season)
-    sd = results[results["season"]==sel_s]
-    d1,d2,d3,d4,d5 = st.columns(5)
-    d1.metric("Matches", len(sd))
-    d2.metric("Goals", int(sd["total_goals"].sum()))
-    d3.metric("Avg Goals", f"{sd['total_goals'].mean():.2f}")
-    d4.metric("Home Win %", f"{(sd['result']=='H').mean()*100:.0f}%")
-    d5.metric("Champion", title_map.get(sel_s,"TBD"))
 
-    tg = (sd.groupby("home_team")["home_goals"].sum().add(sd.groupby("away_team")["away_goals"].sum(),fill_value=0)).sort_values(ascending=False)
-    fig5,ax5 = plt.subplots(figsize=(10,2.8))
-    clrs=[GOLD if i==0 else GREEN for i in range(len(tg))]
-    ax5.bar(range(len(tg)),tg.values,color=clrs,edgecolor="none")
-    ax5.set_xticks(range(len(tg))); ax5.set_xticklabels(tg.index,rotation=45,ha="right",fontsize=8)
-    ax5.set_title(f"Goals per team — {sel_s}",color=WHITE,fontsize=10)
-    mpl_dark(fig5); st.pyplot(fig5,use_container_width=True)
+# ════════════════════════════════════════════════════
+# TAB 8 — SQUAD DNA
+# ════════════════════════════════════════════════════
+with tab8:
+    dna_tab_label = t["tab8"]
+    st.markdown(f'<div class="section-label">{"هوية التشكيلة" if lang=="ar" else "Squad Composition · Age · Turnover · Nationality"}</div>', unsafe_allow_html=True)
+
+    # ── League-wide age comparison chart ────────────────
+    snap = get_all_teams_age_snapshot()
+    if not snap.empty:
+        age_colors = [GREEN if z < -1 else RED if z > 1 else GOLD for z in snap["z_score"]]
+        fig_age = dark_fig("Current Squad Age by Team  (🟢 Young  🟡 Average  🔴 Ageing)", height=420)
+        fig_age.add_trace(go.Bar(
+            x=snap["avg_age"], y=[tn(t_) for t_ in snap["team"]], orientation="h",
+            marker_color=age_colors,
+            text=[f"{v:.1f}" for v in snap["avg_age"]], textposition="outside",
+            textfont=dict(color=WHITE, size=10),
+            customdata=snap[["pct_saudi","squad_size"]].values,
+            hovertemplate="%{y}<br>Avg Age: %{x:.1f}<br>Saudi: %{customdata[0]:.0f}%<br>Squad size: %{customdata[1]}<extra></extra>",
+        ))
+        fig_age.add_vline(x=snap["avg_age"].mean(), line=dict(color=WHITE, dash="dash", width=1), opacity=0.4)
+        fig_age.update_layout(
+            xaxis=dict(title="Average Squad Age", range=[snap["avg_age"].min()-0.8, snap["avg_age"].max()+1.4]),
+            yaxis=dict(tickfont=dict(color=WHITE, size=10)), showlegend=False,
+        )
+        st.plotly_chart(fig_age, use_container_width=True, config={"displayModeBar": False})
+        st.markdown(f'<div style="font-size:.7rem;color:{MUTED};margin-top:-.3rem">League average: {snap["avg_age"].mean():.1f} yrs &nbsp;|&nbsp; Hover for Saudi % &amp; squad size &nbsp;|&nbsp; Ages corrected per historical season</div>', unsafe_allow_html=True)
+
+    st.divider()
+
+    # ── Per-team deep dive ────────────────────────────────
+    all_t_dna = sorted(snap["team"].unique()) if not snap.empty else sorted(teams)
+    sel_dna = st.selectbox("Select team" if lang=="en" else "اختر الفريق", all_t_dna, index=0, format_func=tn, key="dna_team")
+
+    trait_id, trait_info = get_age_identity(sel_dna)
+    if trait_id in AGE_TRAITS:
+        emoji, en_t_txt, ar_t_txt, en_d_txt, ar_d_txt = AGE_TRAITS[trait_id]
+        trait_title = ar_t_txt if lang == "ar" else en_t_txt
+        trait_desc  = ar_d_txt if lang == "ar" else en_d_txt
+        st.markdown(f"""
+        <div class="identity-card">
+          <div style="color:{MUTED};font-size:.7rem;text-transform:uppercase;letter-spacing:.1em">{"هوية الفريق" if lang=="ar" else "Squad Identity"}</div>
+          <div class="identity-headline{ar_cls}">{emoji} {trait_title}</div>
+          <div class="identity-sub">{trait_desc}</div>
+          <div style="display:flex;gap:1.5rem;flex-wrap:wrap;margin-top:.8rem;font-size:.82rem">
+            <div><span style="color:{MUTED}">{"متوسط العمر" if lang=="ar" else "Avg Age"}</span> <strong>{trait_info.get("avg_age","—")}</strong></div>
+            <div><span style="color:{MUTED}">{"معدل الدوري" if lang=="ar" else "League Avg"}</span> <strong>{trait_info.get("league_avg_age","—")}</strong></div>
+            <div><span style="color:{MUTED}">{"السعوديون" if lang=="ar" else "Saudi Players"}</span> <strong>{trait_info.get("pct_saudi","—")}%</strong></div>
+            <div><span style="color:{MUTED}">{"عدد اللاعبين" if lang=="ar" else "Squad Size"}</span> <strong>{trait_info.get("squad_size","—")}</strong></div>
+          </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    dna_col1, dna_col2 = st.columns(2)
+
+    # Age trend over 15 seasons
+    with dna_col1:
+        st.markdown(f'<div class="section-label">{"متوسط العمر عبر المواسم" if lang=="ar" else "Avg Age Across Seasons"}</div>', unsafe_allow_html=True)
+        age_series = get_age_trend_series(sel_dna)
+        if not age_series.empty:
+            league_mean8 = snap["avg_age"].mean() if not snap.empty else 25.9
+            fig_tr = dark_fig(f"{tn(sel_dna)} — Squad Age Trend", height=300)
+            fig_tr.add_trace(go.Scatter(
+                x=[s[:4] for s in age_series["season"]], y=age_series["avg_age"],
+                mode="lines+markers", line=dict(color=BLUE, width=2.5), marker=dict(size=6),
+                fill="tozeroy", fillcolor="rgba(124,108,240,0.12)",
+                customdata=age_series[["squad_size","pct_saudi"]].values,
+                hovertemplate="%{x}<br>Avg Age: %{y:.1f}<br>Squad: %{customdata[0]}<br>Saudi: %{customdata[1]:.0f}%<extra></extra>",
+            ))
+            fig_tr.add_hline(y=league_mean8, line=dict(color=MUTED, dash="dash", width=1), opacity=0.6,
+                annotation_text="league avg", annotation_font_color=MUTED)
+            fig_tr.update_layout(xaxis=dict(tickangle=-45), yaxis_title="Avg Age", showlegend=False)
+            st.plotly_chart(fig_tr, use_container_width=True, config={"displayModeBar": False})
+
+    # Squad turnover chart
+    with dna_col2:
+        st.markdown(f'<div class="section-label">{"دوران اللاعبين (% تغيير موسمي)" if lang=="ar" else "Squad Turnover (% Changed Season-to-Season)"}</div>', unsafe_allow_html=True)
+        turnover = get_squad_turnover(sel_dna)
+        if not turnover.empty:
+            to_vals = turnover["turnover_pct"].fillna(0).tolist()
+            to_clrs = [RED if v > 50 else GOLD if v > 30 else GREEN for v in to_vals]
+            fig_to = dark_fig(f"{tn(sel_dna)} — Squad Turnover per Season", height=300)
+            fig_to.add_trace(go.Bar(
+                x=[s[:4] for s in turnover["season"]], y=to_vals,
+                marker_color=to_clrs,
+                text=[f"{v:.0f}%" for v in to_vals], textposition="outside",
+                textfont=dict(color=WHITE, size=9),
+                customdata=turnover[["retained","squad_size_prev"]].values,
+                hovertemplate="%{x}<br>Turnover: %{y:.0f}%<br>Retained: %{customdata[0]} of %{customdata[1]}<extra></extra>",
+            ))
+            fig_to.add_hline(y=50, line=dict(color=MUTED, dash="dash", width=0.8), opacity=0.4,
+                annotation_text="50%", annotation_font_color=MUTED)
+            fig_to.update_layout(xaxis=dict(tickangle=-45), yaxis=dict(title="% Players Changed", range=[0,110]),
+                showlegend=False)
+            st.plotly_chart(fig_to, use_container_width=True, config={"displayModeBar": False})
+
+    # Nationality breakdown
+    st.markdown(f'<div class="section-label" style="margin-top:.5rem">{"جنسيات التشكيلة (الموسم الحالي)" if lang=="ar" else "Nationality Mix (Current Season)"}</div>', unsafe_allow_html=True)
+    nat = get_nationality_breakdown(sel_dna)
+    if nat:
+        n1, n2, n3 = st.columns(3)
+        n1.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{GREEN}">{nat["saudi_pct"]}%</div><div class="h2hlbl">{"لاعبون سعوديون" if lang=="ar" else "Saudi Players"}</div></div>', unsafe_allow_html=True)
+        n2.markdown(f'<div class="h2hbox"><div class="h2hnum" style="color:{BLUE}">{nat["foreign_pct"]}%</div><div class="h2hlbl">{"لاعبون أجانب" if lang=="ar" else "Foreign Players"}</div></div>', unsafe_allow_html=True)
+        n3.markdown(f'<div class="h2hbox"><div class="h2hnum">{nat["total_players"]}</div><div class="h2hlbl">{"إجمالي اللاعبين" if lang=="ar" else "Total Players"}</div></div>', unsafe_allow_html=True)
+
+        if nat["top_foreign"]:
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.markdown(f'<div style="font-size:.8rem;color:{MUTED}">{"أبرز الجنسيات الأجنبية:" if lang=="ar" else "Top foreign nations:"}</div>', unsafe_allow_html=True)
+            flags = {"BRA":"🇧🇷","FRA":"🇫🇷","PRT":"🇵🇹","ESP":"🇪🇸","ARG":"🇦🇷","MAR":"🇲🇦","SEN":"🇸🇳",
+                     "NLD":"🇳🇱","BEL":"🇧🇪","CMR":"🇨🇲","ALB":"🇦🇱","DZA":"🇩🇿","HRV":"🇭🇷","MLI":"🇲🇱",
+                     "SRB":"🇷🇸","GRN":"🇬🇳","GHA":"🇬🇭","CIV":"🇨🇮","COD":"🇨🇩","TUN":"🇹🇳","EGY":"🇪🇬"}
+            cols_nat = st.columns(min(5, len(nat["top_foreign"])))
+            for i, (nation, count) in enumerate(nat["top_foreign"].items()):
+                flag = flags.get(nation, "🌍")
+                with cols_nat[i]:
+                    st.markdown(f'<div style="text-align:center;font-size:1.5rem">{flag}</div><div style="text-align:center;font-size:.72rem;color:{MUTED}">{nation} ({count})</div>', unsafe_allow_html=True)
+
+    github_box("gh_analytics")
