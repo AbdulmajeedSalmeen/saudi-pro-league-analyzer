@@ -30,7 +30,10 @@ The app is fully bilingual — switch between English and Arabic at any point, w
 | 📜 **All-Time Records** | Title count, longest win streaks, most goals all-time, highest-scoring matches, season-by-season champion table, peak attendance |
 | 📈 **Analytics** | Goals per match over 15 seasons, home/away/draw rate trends, goals by gameweek, attendance trend (with COVID annotation), per-season team goal breakdown |
 | 🧬 **Squad DNA** | Interactive league-wide squad age comparison, per-team age trend across 15 seasons, season-on-season squad turnover tracker (% of roster changed each summer), and nationality breakdown with flag icons |
+---
+## 🖥️ Try it 
 
+👉 **[Try the app here](https://abdulmajeedsalmeen-saudi-pro-league-analyzer-app-hessww.streamlit.app)** ← 
 ---
 
 ## Data Pipeline
