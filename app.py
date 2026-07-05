@@ -432,34 +432,42 @@ with st.sidebar:
     st.markdown(f'<a style="color:{GREEN};font-size:.78rem;text-decoration:none;font-weight:700" href="{GITHUB_URL}" target="_blank">{t["star_gh"]}</a>', unsafe_allow_html=True)
 
 # ── RTL page flip ──────────────────────────────────────────
-# `lang` only exists after the sidebar runs, so this has to be a second,
-# separate <style> injection — it overrides nothing in the base block above,
-# it just adds the one thing that was missing: an actual `direction` on the
-# containers that hold everything else, so the whole app mirrors instead of
-# just the text inside individual elements.
-DIR   = "rtl" if lang == "ar" else "ltr"
+# Applied AFTER the sidebar so `lang` is known. We deliberately avoid setting
+# direction on Streamlit's outer structural containers (.stApp,
+# stAppViewContainer, stHeader, stSidebar) because those control the
+# sidebar-collapse flex layout and the hamburger button position — RTL on
+# them causes the sidebar to glitch/snap to the wrong side when toggled.
+# We only target the CONTENT areas: the inner text, markdown, metrics, and
+# the sidebar content div (not the sidebar shell itself).
 ALIGN = "right" if lang == "ar" else "left"
+_rtl_rules = """
+    direction: rtl;
+    text-align: right;
+""" if lang == "ar" else ""
 st.markdown(f"""
 <style>
-html, body, .stApp,
-[data-testid="stAppViewContainer"],
-[data-testid="stHeader"],
-[data-testid="stSidebar"],
+/* ── Content areas: text direction ───────────────────────── */
+.block-container,
 [data-testid="stSidebarContent"],
-.main, .block-container {{
-    direction: {DIR};
+[data-testid="stMarkdownContainer"],
+[data-testid="stMetric"],
+[data-testid="metric-container"] {{
+    {_rtl_rules}
 }}
-.block-container, [data-testid="stSidebar"], [data-testid="stSidebarContent"] {{
-    text-align: {ALIGN};
+
+/* ── Hard-protect Streamlit's structural chrome from RTL ── */
+/* These control sidebar width, hamburger position, and     */
+/* collapse animation — must stay LTR regardless of lang.  */
+[data-testid="stHeader"],
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stSidebar"],
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"],
+[class*="sidebar-toggle"],
+[class*="hamburger"] {{
+    direction: ltr !important;
 }}
-[data-testid="stMetric"], [data-testid="metric-container"] {{
-    text-align: {ALIGN};
-}}
-[data-testid="stMarkdownContainer"] {{
-    text-align: {ALIGN};
-}}
-/* Streamlit's own widgets (selectbox, radio, buttons) keep their internal
-   ltr chrome — only the surrounding layout and our own text mirror. */
 </style>
 """, unsafe_allow_html=True)
 
